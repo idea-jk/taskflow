@@ -1,0 +1,36 @@
+services:
+  taskflow:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: taskflow:latest
+    container_name: taskflow
+    restart: unless-stopped
+
+    # 端口映射：宿主机 ${TF_PORT:-8080} -> 容器 8080
+    ports:
+      - "${TF_PORT:-8080}:8080"
+
+    # 环境变量（见 .env.example）
+    environment:
+      TF_PORT: "8080"
+      TF_HTTPS: "${TF_HTTPS:-false}"
+      TZ: "${TZ:-Asia/Shanghai}"
+
+    # 数据持久化：宿主机 ./data 挂载到容器 /app/data
+    # 数据库 / 附件 / 备份 / 证书 / 配置全部在此，升级或重建容器不丢数据
+    volumes:
+      - ./data:/app/data
+
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/appearance/public', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

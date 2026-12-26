@@ -1,0 +1,24 @@
+[Unit]
+Description=TaskFlow 任务流
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 安装目录：二进制与 data/、web/ 同级。若部署到别处，修改下面这一行。
+WorkingDirectory=/opt/taskflow
+ExecStart=/opt/taskflow/taskflow -conf /opt/taskflow/data/conf.ini -port 8080 -https false \
+  -db /opt/taskflow/data/data.db \
+  -uploads /opt/taskflow/data/uploads \
+  -backups /opt/taskflow/data/backups \
+  -certs /opt/taskflow/data/certs
+Restart=on-failure
+RestartSec=5
+# 日志交给 journald：journalctl -u taskflow -f
+StandardOutput=journal
+StandardError=journal
+# 时区
+Environment=TZ=Asia/Shanghai
+
+[Install]
+WantedBy=multi-user.target

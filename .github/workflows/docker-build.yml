@@ -1,0 +1,91 @@
+name: 构建多架构 Docker 镜像
+
+# 触发时机：
+#   - push 到 main/master 分支：自动更新 latest（无需任何版本号）
+#   - 打 v 开头的 tag（如 v0.0.1）：同时生成 latest 与 v0.0.1 等版本标签，
+#     并联动 binary-build.yml 自动发布对应版本的双架构二进制到 Releases
+#   - 手动触发（Actions 页面 Run workflow）：可不填版本号只更新 latest，
+#     也可填版本号（如 v0.0.1）额外打版本标签
+# 每次把同一份代码构建成 amd64 与 arm64 两个架构，以同一个 manifest 推送到
+# GitHub Container Registry（GHCR），docker pull 时自动按本机架构选择。
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "可选：版本标签（如 v0.0.1，留空则只更新 latest）"
+        required: false
+        default: ""
+
+env:
+  REGISTRY: ghcr.io
+  # 镜像名自动取「用户名/仓库名」，无需改；例如 ghcr.io/idea-jk/taskflow
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # 推送镜像到 GHCR 所需权限
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      # 注册 QEMU，让 amd64 的 runner 能模拟 arm64 执行构建
+      - name: 设置 QEMU（多架构模拟）
+        uses: docker/setup-qemu-action@v3
+
+      # 启用 buildx 多架构构建器
+      - name: 设置 Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # 登录 GHCR，使用 GitHub 自动提供的 GITHUB_TOKEN
+      - name: 登录 GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 自动生成镜像标签：
+      #   - latest 只跟随「带版本号的发版」更新，永远指向最新 tag 的代码：
+      #     · 打 v0.0.1 tag  -> latest、v0.0.1、0.0.1、sha-xxxx
+      #     · 手动填 v0.0.1  -> latest、v0.0.1、sha-xxxx
+      #   - push main / 手动不填版本号 -> main、sha-xxxx（只出开发快照，不刷 latest）
+      - name: 生成镜像标签与元数据
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' || inputs.version != '' }}
+            type=raw,value=${{ inputs.version }},enable=${{ inputs.version != '' }}
+            type=sha,prefix=sha-
+
+      # 构建并推送多架构镜像（含 OCI provenance / SBOM 摘要）
+      - name: 构建并推送多架构镜像
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # 利用 GitHub Actions 缓存加速后续构建
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: mode=max
+
+      - name: 输出镜像摘要
+        run: |
+          echo "镜像标签：${{ steps.meta.outputs.tags }}"
+          echo "镜像摘要：${{ steps.build.outputs.digest }}"

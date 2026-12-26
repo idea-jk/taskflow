@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>TaskFlow · 笃行不怠</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<!-- 全局 AI 星芒图标（Sparkle，渐变矢量，导航/移动端/欢迎语共用） -->
+<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+  <defs>
+    <linearGradient id="aiSparkleGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#a855f7"/>
+      <stop offset="50%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+    <symbol id="ico-ai" viewBox="0 0 24 24">
+      <path fill="url(#aiSparkleGrad)" d="M12 2.2c.5 3.7 1.9 5.5 5.6 6-3.7.5-5.1 2.3-5.6 6-.5-3.7-1.9-5.5-5.6-6 3.7-.5 5.1-2.3 5.6-6Z"/>
+      <path fill="url(#aiSparkleGrad)" opacity=".78" d="M18.6 14c.24 1.8.86 2.66 2.66 2.9-1.8.24-2.42 1.1-2.66 2.9-.24-1.8-.86-2.66-2.66-2.9 1.8-.24 2.42-1.1 2.66-2.9Z"/>
+      <path fill="url(#aiSparkleGrad)" opacity=".55" d="M6.4 15.2c.16 1.25.6 1.85 1.85 2.02-1.25.17-1.69.77-1.85 2.02-.16-1.25-.6-1.85-1.85-2.02 1.25-.17 1.69-.77 1.85-2.02Z"/>
+    </symbol>
+  </defs>
+</svg>
+
+<!-- 登录 / 注册视图 -->
+<div id="authView" class="auth-wrap">
+  <div class="code-layer" id="codeLayer" aria-hidden="true"></div>
+  <div class="auth-card">
+    <div class="auth-brand">🗂️ TaskFlow</div>
+    <div class="auth-sub">简洁 · 好用 · 安全的项目任务管理</div>
+    <div class="auth-tabs">
+      <button class="atab active" data-tab="login">登录</button>
+      <button class="atab" data-tab="register">注册</button>
+    </div>
+
+    <form id="loginForm" class="auth-form" novalidate>
+      <label>账户名<input type="text" id="loginUser" autocomplete="username" placeholder="邮箱 或 英文字母账户名"></label>
+      <label>密码<input type="password" id="loginPass" autocomplete="current-password" placeholder="请输入密码"></label>
+      <div class="auth-err" id="loginErr"></div>
+      <button type="submit" class="primary full">登 录</button>
+    </form>
+
+    <form id="registerForm" class="auth-form" hidden novalidate>
+      <label>账户名<input type="text" id="regUser" placeholder="邮箱 或 纯英文字母"></label>
+      <div class="field-tip">仅支持邮箱，或纯英文字母（不含数字、空格与特殊字符）</div>
+      <label>昵称（可选）<input type="text" id="regNick" placeholder="显示名称"></label>
+      <label>密码<input type="password" id="regPass" placeholder="至少 8 位，含特殊字符"></label>
+      <div class="pwd-meter"><span id="pwdScore"></span></div>
+      <div class="field-tip">至少 8 位，且包含至少一个特殊字符（!@#$%^&* 等）</div>
+      <label>确认密码<input type="password" id="regPass2" placeholder="再次输入密码"></label>
+      <div class="auth-err" id="regErr"></div>
+      <button type="submit" class="primary full">注 册</button>
+      <div class="auth-tip">首位注册者将成为管理员；之后注册的账户由管理员分配权限。</div>
+    </form>
+  </div>
+</div>
+
+<!-- 主应用 -->
+<div id="appShell" class="app-shell" hidden>
+  <div class="scrim" id="scrim" onclick="toggleSidebar(false)"></div>
+
+  <!-- 移动端左侧竖列图标栏（可展开/收拢） -->
+  <div class="mobile-rail" id="mobileRail">
+    <button class="rail-brand" onclick="toggleSidebar()" title="展开菜单">🗂️</button>
+    <button class="rail-btn" data-key="home" onclick="navClick('home')" title="首页">🏠</button>
+    <button class="rail-btn" data-key="req" onclick="navClick('req')" title="需求管理">📋</button>
+    <button class="rail-btn" data-key="task" onclick="navClick('task')" title="任务管理">☑️</button>
+    <button class="rail-btn" id="railInbox" data-key="inbox" onclick="navClick('inbox')" title="收集箱">📥</button>
+    <button class="rail-btn" id="railAi" data-key="ai" onclick="navClick('ai')" title="AI 助手"><svg class="ai-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-ai"/></svg></button>
+    <button class="rail-btn" data-key="setting" onclick="navClick('setting')" title="设置">⚙️</button>
+  </div>
+
+  <aside class="nav-side" id="navSide">
+    <div class="nav-top">
+      <div class="brand">🗂️ TaskFlow</div>
+      <button class="collapse-btn" onclick="toggleSidebar()" title="收起/展开侧栏">«</button>
+      <button class="hamburger" onclick="toggleSidebar()">☰</button>
+    </div>
+    <nav id="sideNav"></nav>
+    <div class="nav-foot">
+      <div class="user-chip" id="userChip"></div>
+      <button class="ghost" onclick="doLogout()">退出登录</button>
+    </div>
+  </aside>
+  <main id="view"></main>
+</div>
+
+<div id="modalRoot"></div>
+<div id="toast" class="toast"></div>
+
+<script src="/static/app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,119 @@
+name: 构建双架构单文件二进制
+
+# 触发时机：
+#   - 打 v 开头的 tag（如 v1.0.0）—— 推荐，自动生成对应版本 Release
+#   - 手动触发（Actions 页面 Run workflow，需填写发布版本号）
+# 用两个原生架构 runner 分别启动 glibc 2.34 的 rockylinux:9 容器构建：
+#   - ubuntu-latest     -> x86_64 二进制
+#   - ubuntu-24.04-arm  -> arm64 二进制（GitHub 原生 arm64 runner，无需 QEMU 模拟）
+# 关键：二进制的 glibc 兼容下限 = 构建环境的 glibc 版本。GitHub 原生 runner 是
+# Ubuntu 24.04（glibc 2.39），直接在其上打包会导致 CentOS 9（glibc 2.34）报
+# "GLIBC_2.38 not found"。故把构建固定到 rockylinux:9（glibc 2.34，与 CentOS 9
+# / RHEL 9 同源），产物即可在 CentOS 9 及 glibc >= 2.34 的系统上运行。
+# 构建完成后由 release 作业把两个架构的 tar.gz 与 .sha256 汇总发布到 Releases 页面。
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "发布版本号（如 v1.0.0），将作为 Release 标签"
+        required: true
+        default: "v1.0.0"
+
+# 顶层默认只读；仅 release 作业授予写 Releases 权限（最小权限原则）
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false   # 一个架构失败不影响另一个架构产物
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x86_64
+            platform: linux/amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            platform: linux/arm64
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      # 在 glibc 2.34 容器内构建，保证产物兼容 CentOS 9 / RHEL 9（glibc 2.34）
+      - name: 在 rockylinux:9 容器构建单文件二进制（glibc 2.34）
+        run: |
+          docker run --rm \
+            --platform ${{ matrix.platform }} \
+            -v "$GITHUB_WORKSPACE:/src" -w /src \
+            rockylinux:9 \
+            bash -lc '
+              set -e
+              dnf install -y python3.11 python3.11-pip python3.11-devel gcc make
+              # build_binary.sh 调用 python3，此处将其指向 3.11（requirements 需 >=3.11）
+              ln -sf /usr/bin/python3.11 /usr/local/bin/python3
+              echo "构建基线：$(ldd --version | head -n 1) / $(python3 --version)"
+              bash build_binary.sh
+            '
+
+      # 校验产物架构与 runner 一致，防止异常环境产出错架构
+      - name: 校验二进制架构
+        run: |
+          file dist_release/taskflow-single/taskflow
+          echo "预期架构：${{ matrix.arch }}"
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then
+            file dist_release/taskflow-single/taskflow | grep -q "x86-64"
+          else
+            file dist_release/taskflow-single/taskflow | grep -q "aarch64"
+          fi
+
+      - name: 打包发行归档
+        run: |
+          tar -czf "taskflow-linux-${{ matrix.arch }}.tar.gz" \
+            -C dist_release/taskflow-single taskflow conf.ini README.txt
+          sha256sum "taskflow-linux-${{ matrix.arch }}.tar.gz" \
+            > "taskflow-linux-${{ matrix.arch }}.tar.gz.sha256"
+          cat "taskflow-linux-${{ matrix.arch }}.tar.gz.sha256"
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: taskflow-linux-${{ matrix.arch }}
+          path: |
+            taskflow-linux-${{ matrix.arch }}.tar.gz
+            taskflow-linux-${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error
+
+  # 汇总两个架构的构建产物，统一发布到 GitHub Releases 页面
+  release:
+    name: 发布到 Releases
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # 关键：允许 GITHUB_TOKEN 创建 Release 并上传资产
+    steps:
+      - name: 下载两个架构的构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: dist_artifacts
+
+      - name: 汇总发行文件
+        run: |
+          mkdir -p release_files
+          cp dist_artifacts/taskflow-linux-x86_64/* release_files/
+          cp dist_artifacts/taskflow-linux-arm64/* release_files/
+          ls -lh release_files/
+
+      - name: 创建 Release 并上传两个架构文件
+        uses: softprops/action-gh-release@v2
+        with:
+          # tag 触发时用 tag 名；手动触发时用输入框填写的版本号
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          name: TaskFlow ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: release_files/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

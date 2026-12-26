@@ -1,0 +1,36 @@
+# 运行时数据：绝不进入镜像（数据库含用户数据、附件、备份、证书）
+data/
+dist_release/
+dist/
+build/
+.build_venv/
+__pycache__/
+*.pyc
+*.pyo
+*.db
+*.db-journal
+*.tar
+*.tar.gz
+*.log
+
+# Git 与 IDE
+.git/
+.gitignore
+.idea/
+.vscode/
+*.iml
+
+# 文档与本地配置（镜像内只保留运行所需文件）
+DEPLOY.md
+GITHUB.md
+README.md
+.env
+.env.example
+docker-compose.yml
+docker-entrypoint.sh.bak
+
+# 二进制构建相关（Docker 镜像用源码运行，不需要这些）
+taskflow.spec
+build_binary.sh
+deploy_binary.sh
+taskflow.service
