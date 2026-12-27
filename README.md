@@ -19,7 +19,7 @@
 
 多数任务系统要么太重（部署一堆中间件、前端还要单独构建），要么太散（需求、任务、灵感、复盘各在一个地方）。TaskFlow 把这些收进同一套界面，且**不需要前端构建**、**不依赖外部数据库**：
 
-- **开箱即用。** FastAPI + 原生 JS + SQLite，一个容器 `docker compose up -d` 或一个二进制 `./taskflow -c conf.ini` 就跑起来，前端已内嵌。
+- **开箱即用。** FastAPI + 原生 JS + SQLite，一个容器 `docker compose up -d` 或一个二进制 `./taskflow -c conf/conf.toml` 就跑起来，前端已内嵌。
 - **一条主线走到底。** 首页待办与时间线 → 收集箱速记 → 需求 → 任务（含子任务、看板）→ 完成与工时，闭环清晰不绕。
 - **角色权限够细。** 管理员按角色分配 6 个板块的细粒度功能，普通成员只看自己的数据；「查看全部数据」严格管理员专属。
 - **自托管、数据可控。** 数据库、附件、备份、证书、配置全在宿主机 `data/`；升级只替换程序，不碰数据。
@@ -64,7 +64,7 @@ cd taskflow
 cp .env.example .env && docker compose up -d --build
 ```
 
-首次启动会在宿主机 `./data` 生成 `conf.ini`、数据库与目录结构。浏览器打开 <http://localhost:8080>，首个注册的用户自动成为管理员。
+首次启动会在宿主机 `./data` 生成 `conf.toml`、数据库与目录结构。浏览器打开 <http://localhost:8080>，首个注册的用户自动成为管理员。
 
 换端口不必改文件：
 
@@ -85,16 +85,16 @@ curl -s http://localhost:8080/api/appearance/public
 
 ```bash
 pip install -r requirements.txt
-python main.py -https false
+python app/main.py -https false
 ```
 
 常用参数：
 
 ```bash
-python main.py -port 8080           # 指定端口
-python main.py -https false         # 强制 HTTP
-python main.py -conf conf.ini       # 指定配置文件
-python main.py -db data/test.db     # 指定数据库
+python app/main.py -port 8080           # 指定端口
+python app/main.py -https false         # 强制 HTTP
+python app/main.py -conf conf/conf.toml       # 指定配置文件
+python app/main.py -db data/test.db     # 指定数据库
 ```
 
 若 `data/certs/` 下放置了证书则自动启用 HTTPS。
@@ -124,7 +124,7 @@ Docker Compose 的常用命令见上方「快速开始」与「升级与卸载�
 
 ## 配置
 
-### 服务配置 `conf.ini`
+### 服务配置 `conf/conf.toml`（TOML 格式，兼容旧 `conf.ini`）
 
 | 项            | 默认           | 说明                              |
 | ------------ | ------------ | ------------------------------- |
@@ -152,7 +152,7 @@ Docker Compose 的常用命令见上方「快速开始」与「升级与卸载�
 | -------------- | -------------------------------------------- |
 | `-port`        | 指定监听端口，如 `-port 8080`                        |
 | `-https`       | `true` / `false`，`false` 强制 HTTP             |
-| `-conf` / `-c` | 指定配置文件，如 `-c conf.ini`；二进制下 `-c` 为单文件启动的常用写法 |
+| `-conf` / `-c` | 指定配置文件，如 `-c conf/conf.toml`；二进制下 `-c` 为单文件启动的常用写法 |
 | `-db`          | 指定数据库文件，如 `-db data/test.db`                 |
 
 </details>
@@ -296,28 +296,36 @@ Docker Compose 的常用命令见上方「快速开始」与「升级与卸载�
 
 ```text
 taskflow/
-├── main.py             # FastAPI 应用与所有 API
-├── auth.py             # 注册 / 登录校验、JWT、密码哈希
-├── store.py            # SQLite 存储层（账户隔离、权限矩阵、迁移）
-├── excel.py            # 统一表格模型 + Excel 生成（表格视图与导出同源）
-├── migration.py        # 旧 JSON + Excel 迁移
-├── backup.py           # 自动备份 / 校验 / 恢复
-├── ai_gateway.py       # AI 模型网关（云端 / Ollama 可切换）
-├── ai.py               # AI 板块路由（写作 / 查询 / 知识库 / 用量 / 配置）
-├── kb.py               # 知识库（切片 / 向量 / 余弦检索 / 增量索引）
-├── config.py           # 配置加载
-├── requirements.txt / conf.ini
+├── conf/
+│   └── conf.toml       # 服务配置（TOML 格式，兼容旧扁平 conf.ini）
+├── app/                # 后端 Python 模块
+│   ├── main.py         # FastAPI 应用与所有 API（唯一入口：python app/main.py）
+│   ├── config.py       # 配置加载（tomllib 解析 TOML，兼容旧 conf.ini）
+│   ├── auth.py         # 注册 / 登录校验、JWT、密码哈希
+│   ├── store.py        # SQLite 存储层（账户隔离、权限矩阵、迁移）
+│   ├── excel.py        # 统一表格模型 + Excel 生成（表格视图与导出同源）
+│   ├── migration.py    # 旧 JSON + Excel 迁移
+│   ├── backup.py       # 自动备份 / 校验 / 恢复
+│   ├── ai_gateway.py   # AI 模型网关（云端 / Ollama 可切换）
+│   ├── ai.py           # AI 板块路由（写作 / 查询 / 知识库 / 用量 / 配置）
+│   └── kb.py           # 知识库（切片 / 向量 / 余弦检索 / 增量索引）
+├── web/                # 前端（外链结构，无构建步骤）
+│   ├── index.html      # 页面骨架
+│   └── static/         # 静态资源
+│       ├── style.css   # 全部样式
+│       └── app.js      # 全部交互逻辑
+├── scripts/            # 构建与部署脚本
+│   ├── build_binary.sh # 一键打包单文件二进制
+│   ├── deploy_binary.sh / taskflow.service
+│   ├── docker-entrypoint.sh
+│   └── taskflow.spec   # PyInstaller 配置
+├── docs/               # 部署与发版指南
+│   ├── BINARY_DEPLOY.md
+│   ├── DEPLOY.md
+│   └── GITHUB.md
 ├── README.md           # 项目主文档
-├── BINARY_DEPLOY.md    # 二进制打包部署指南
-├── GITHUB.md           # 上传 GitHub + 多架构镜像自动构建指南
-├── Dockerfile / docker-compose.yml / docker-entrypoint.sh / .env.example
-├── taskflow.spec / build_binary.sh / deploy_binary.sh / taskflow.service
-├── .github/workflows/docker-build.yml   # 多架构镜像自动构建
-└── web/                # 前端（外链结构，无构建步骤）
-    ├── index.html      # 页面骨架
-    └── static/         # 静态资源
-        ├── style.css   # 全部样式
-        └── app.js      # 全部交互逻辑
+├── Dockerfile / docker-compose.yml / .env.example / requirements.txt
+└── .github/workflows/  # 多架构镜像 / 双架构二进制自动构建
 ```
 
 技术栈：后端 Python 3.11 + FastAPI + SQLite；前端原生 JS + CSS，无打包器；容器 `python:3.11-slim`；二进制由 PyInstaller 将 `web/` 内嵌为单文件。
@@ -340,4 +348,3 @@ taskflow/
 
 - 本项目为自托管任务管理工具。
 - 依赖 FastAPI、Uvicorn、openpyxl、PyInstaller 等开源组件，感谢各自维护者。
-# taskflow

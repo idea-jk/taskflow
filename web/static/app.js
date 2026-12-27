@@ -1347,15 +1347,17 @@ async function delTask(id){
 /* ================= 设置 ================= */
 function renderSetting(){
   const isAdmin=state.user.role==='admin';
+  // 新增设置子板块请追加在「审计日志」之前，保证审计日志始终排在最后
   const tabs=[{t:'account',l:'账户管理'}]; if(isAdmin) tabs.push({t:'perm',l:'功能权限'});
-  tabs.push({t:'migrate',l:'数据迁移与安全'}); if(isAdmin){tabs.push({t:'appearance',l:'外观'});tabs.push({t:'audit',l:'审计日志'});}
+  tabs.push({t:'migrate',l:'数据迁移与安全'}); if(isAdmin) tabs.push({t:'appearance',l:'外观'});
   if(isAdmin) tabs.push({t:'aiconfig',l:'AI 设置'});
+  // 普通成员可见的 AI 使用记录入口
+  if(!isAdmin && can('ai','usage')) tabs.push({t:'aiusage',l:'AI 用量'});
+  if(isAdmin) tabs.push({t:'audit',l:'审计日志'}); // 固定最后
   if(state.subtab==='perm'&&!isAdmin)state.subtab='account';
   if(state.subtab==='dict'&&!isAdmin)state.subtab='account';
   if(state.subtab==='audit'&&!isAdmin)state.subtab='account';
   if(state.subtab==='aiconfig'&&!isAdmin)state.subtab='account';
-  // 普通成员可见的 AI 使用记录入口
-  if(!isAdmin && can('ai','usage')) tabs.push({t:'aiusage',l:'AI 用量'});
   const head=pageHead('设置','');
   const tabBar=`<div class="tabs">${tabs.map(x=>`<button class="tab ${state.subtab===x.t?'active':''}" onclick="subClick('${x.t}')">${x.l}</button>`).join('')}</div>`;
   let body='';
@@ -1427,7 +1429,8 @@ async function savePassword(){
   }catch(e){toast(e.message,'err');}
 }
 async function loadMembers(){ try{ const us=await apiGet('/api/users'); const box=document.getElementById('memberBox'); if(!box)return;
-  box.innerHTML=`<div style="overflow-x:auto"><table class="tbl card-tbl"><thead><tr><th>账户</th><th>昵称</th><th>角色</th><th>状态</th><th>最近登录</th><th>操作</th></tr></thead><tbody>${us.map(u=>`<tr>
+  box.innerHTML=`<div style="display:flex;justify-content:flex-end;margin-bottom:10px"><button class="primary sm" onclick="showCreateMemberModal()">+ 新增成员</button></div>
+  <div style="overflow-x:auto"><table class="tbl card-tbl"><thead><tr><th>账户</th><th>昵称</th><th>角色</th><th>状态</th><th>最近登录</th><th>操作</th></tr></thead><tbody>${us.map(u=>`<tr>
     <td data-label="账户">${esc(u.username)}</td><td data-label="昵称">${esc(u.nickname||'')}</td>
     <td data-label="角色">${u.role==='admin'?'<span class="tag blue">管理员</span>':'<span class="tag gray">成员</span>'}</td>
     <td data-label="状态">${u.status==='active'?'<span class="tag green">正常</span>':'<span class="tag danger">禁用</span>'}</td>
@@ -1435,6 +1438,24 @@ async function loadMembers(){ try{ const us=await apiGet('/api/users'); const bo
     <td data-label="操作" class="op-cell"><button class="ghost2 sm" onclick="toggleRole('${u.id}','${u.role==='admin'?'member':'admin'}')">${u.role==='admin'?'降为成员':'设为管理员'}</button>
       <button class="ghost2 sm" onclick="toggleUserStatus('${u.id}','${u.status==='active'?'disabled':'active'}')">${u.status==='active'?'禁用':'启用'}</button>
       <button class="ghost2 sm" onclick="forceLogoutUser('${u.id}')">强制下线</button></td></tr>`).join('')}</tbody></table></div>`; }catch(e){ toast(e.message,'err'); } }
+function showCreateMemberModal(){
+  showModal('新增成员', `
+    <label>账户名（邮箱或纯英文字母）<input type="text" id="newMemberUser" placeholder="如 alice@example.com 或 alice"></label>
+    <label>昵称（可选，默认同账户名）<input type="text" id="newMemberNick" placeholder="显示名称"></label>
+    <label>初始密码（至少 8 位，含特殊字符）<input type="password" id="newMemberPwd" placeholder="请设置初始密码"></label>
+    <label>角色<select id="newMemberRole"><option value="member">成员</option><option value="admin">管理员</option></select></label>
+    <div class="hint">关闭自助注册后，管理员可在此手动开通账户；成员凭初始密码登录后建议自行修改密码。</div>`,
+    async()=>{
+      const username=document.getElementById('newMemberUser').value.trim();
+      const nickname=document.getElementById('newMemberNick').value.trim();
+      const password=document.getElementById('newMemberPwd').value;
+      const role=document.getElementById('newMemberRole').value;
+      try{
+        await apiSend('POST','/api/users',{username,nickname,password,role});
+        toast('成员已开通','ok'); closeModal(); loadMembers();
+      }catch(e){ toast(e.message,'err'); }
+    });
+}
 async function toggleRole(uid2,role){ try{ const fd=new FormData(); fd.append('role',role); await apiForm(`/api/users/${uid2}`,fd); toast('已更新角色','ok'); loadMembers(); }catch(e){toast(e.message,'err');} }
 async function toggleUserStatus(uid2,status){ try{ const fd=new FormData(); fd.append('status',status); await apiForm(`/api/users/${uid2}`,fd); toast('已更新状态','ok'); loadMembers(); }catch(e){toast(e.message,'err');} }
 async function forceLogoutUser(uid2){ try{ const fd=new FormData(); fd.append('force_logout','1'); await apiForm(`/api/users/${uid2}`,fd); toast('已强制下线','ok'); }catch(e){toast(e.message,'err');} }

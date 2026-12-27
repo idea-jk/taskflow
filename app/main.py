@@ -60,12 +60,12 @@ async def _read_upload(f, limit=MAX_UPLOAD_BYTES):
         chunks.append(chunk)
     return b"".join(chunks)
 
-# 程序根目录：源码运行时为 main.py 所在目录；PyInstaller 打包后为可执行文件所在目录。
-# 这样打包后的二进制能定位到外置的 web/ 静态资源与 data/ 数据目录（与二进制同目录）。
+# 程序根目录：源码运行时 main.py 位于 app/ 下，故取上两级作为项目根；
+# PyInstaller 打包后为可执行文件所在目录（与二进制同目录的外置 web/、conf/、data/）。
 if getattr(sys, "frozen", False):
     APP_ROOT = os.path.dirname(os.path.abspath(sys.executable))
 else:
-    APP_ROOT = os.path.dirname(os.path.abspath(__file__))
+    APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE_DIR = APP_ROOT  # 兼容旧代码引用
 
 
@@ -208,6 +208,14 @@ class RegisterReq(BaseModel):
     username: str
     password: str
     nickname: str = ""
+
+
+class CreateUserReq(BaseModel):
+    """管理员手动开通账户（绕过 allowRegister 开关）。"""
+    username: str
+    password: str
+    nickname: str = ""
+    role: str = "member"
 
 
 class LoginReq(BaseModel):
@@ -534,6 +542,34 @@ async def list_users(user=Depends(require_admin)):
         u.pop("salt", None)
         u["onlineCount"] = len(u.get("sessions") or [])
     return rows
+
+
+@app.post("/api/users")
+async def admin_create_user(req: CreateUserReq, request: Request, admin=Depends(require_admin)):
+    """管理员手动开通账户：绕过 allowRegister 开关，可设初始密码与角色。"""
+    name = (req.username or "").strip()
+    ok, msg = A.validate_username(name)
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    ok, msg = A.validate_password(req.password)
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    role = req.role or "member"
+    if role not in ("admin", "member"):
+        raise HTTPException(status_code=400, detail="角色只能是 admin 或 member")
+    if store.get_user_by_name(name):
+        raise HTTPException(status_code=400, detail="账户已存在")
+    salt = A.new_salt()
+    user = store.create_user({
+        "id": A.new_id(), "username": name,
+        "email": name if A.is_email(name) else "",
+        "pwdHash": A.hash_password(req.password, salt), "salt": salt,
+        "nickname": (req.nickname or name).strip(),
+        "role": role, "status": "active", "createdAt": now_ms(),
+    })
+    audit(request, admin, "create_user",
+          "开通账户 %s（%s）" % (name, "管理员" if role == "admin" else "成员"))
+    return {"ok": True, "user": _safe_user(user)}
 
 
 @app.put("/api/users/{uid}")
@@ -1382,7 +1418,39 @@ async def favicon():
 
 
 # ---------- 配置 / 证书 ----------
-DEFAULT_CONF_CONTENT = """# conf.ini
+# 默认配置文件模板（TOML）。老用户仍可继续使用扁平 key=value 的 conf.ini（config.load_config 自动兼容）。
+DEFAULT_CONF_CONTENT = """# TaskFlow 配置文件（TOML 格式）
+# 启动命令：./taskflow -c conf/conf.toml
+
+[server]
+# 服务端口
+port = 8080
+# 是否启用 HTTPS（无证书时会自动降级为 HTTP）
+https = true
+
+[cert]
+# 证书目录与名称（放置 {名称}.crt 与 {名称}.key）
+cert_dir = "data/certs"
+cert_name = ""
+
+[storage]
+# 上传附件目录
+upload_dir = "data/uploads"
+# 数据库文件
+db_path = "data/data.db"
+# 备份目录（服务端自动备份包存放处）
+backup_dir = "data/backups"
+
+[log]
+# 日志目录（运行日志存放处，默认 data/log）
+log_dir = "data/log"
+# 单个日志文件最大大小，超过后自动轮转；支持 5MB / 500KB / 字节数，默认 5MB
+log_max_bytes = "5MB"
+# 最多保留的日志文件个数（含当前文件；超出后自动删除最旧的），默认 6
+log_max_files = 6
+"""
+# 兼容旧扁平格式 conf.ini 的默认模板（当 -c 指向 .ini 后缀时生成）
+LEGACY_CONF_CONTENT = """# conf.ini（旧扁平格式，建议迁移到 conf/conf.toml）
 port = 8080
 https = true
 cert_dir = data/certs
@@ -1390,7 +1458,6 @@ cert_name =
 upload_dir = data/uploads
 db_path = data/data.db
 backup_dir = data/backups
-# 日志：存放在 data/log，单文件达到 log_max_bytes 自动轮转，最多保留 log_max_files 个文件
 log_dir = data/log
 log_max_bytes = 5MB
 log_max_files = 6
@@ -1437,8 +1504,9 @@ def ensure_conf_file(path):
     d = os.path.dirname(path)
     if d:
         os.makedirs(d, exist_ok=True)
+    content = LEGACY_CONF_CONTENT if path.lower().endswith(".ini") else DEFAULT_CONF_CONTENT
     with open(path, "w", encoding="utf-8") as f:
-        f.write(DEFAULT_CONF_CONTENT)
+        f.write(content)
     print("[conf] 已创建默认配置: %s" % path)
 
 
@@ -1473,7 +1541,7 @@ def load_cert(cert_dir, cert_name):
 def main():
     global store, HTTPS_FLAG, BACKUP_DIR
     parser = argparse.ArgumentParser(description="TaskFlow 任务流")
-    parser.add_argument("-c", "-conf", "--conf", default="data/conf.ini")
+    parser.add_argument("-c", "-conf", "--conf", default="conf/conf.toml")
     parser.add_argument("-port", "--port", type=int, default=0)
     parser.add_argument("-db", "--db", default="")
     parser.add_argument("-uploads", "--uploads", default="")

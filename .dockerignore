@@ -21,16 +21,15 @@ __pycache__/
 *.iml
 
 # 文档与本地配置（镜像内只保留运行所需文件）
-DEPLOY.md
-GITHUB.md
+docs/
 README.md
 .env
 .env.example
 docker-compose.yml
 docker-entrypoint.sh.bak
 
-# 二进制构建相关（Docker 镜像用源码运行，不需要这些）
-taskflow.spec
-build_binary.sh
-deploy_binary.sh
-taskflow.service
+# 二进制构建相关（Docker 镜像用源码运行，不需要这些；scripts/docker-entrypoint.sh 保留）
+scripts/taskflow.spec
+scripts/build_binary.sh
+scripts/deploy_binary.sh
+scripts/taskflow.service

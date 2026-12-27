@@ -1,20 +1,29 @@
-# TaskFlow 配置文件
+# TaskFlow 配置文件（TOML 格式）
+# 启动命令：./taskflow -c conf/conf.toml
+
+[server]
 # 服务端口
 port = 8080
 # 是否启用 HTTPS（无证书时会自动降级为 HTTP）
 https = true
+
+[cert]
 # 证书目录与名称（放置 {名称}.crt 与 {名称}.key）
-cert_dir = data/certs
-cert_name =
+cert_dir = "data/certs"
+cert_name = ""
+
+[storage]
 # 上传附件目录
-upload_dir = data/uploads
+upload_dir = "data/uploads"
 # 数据库文件
-db_path = data/data.db
+db_path = "data/data.db"
 # 备份目录（服务端自动备份包存放处）
-backup_dir = data/backups
+backup_dir = "data/backups"
+
+[log]
 # 日志目录（运行日志存放处，默认 data/log）
-log_dir = data/log
+log_dir = "data/log"
 # 单个日志文件最大大小，超过后自动轮转；支持 5MB / 500KB / 字节数，默认 5MB
-log_max_bytes = 5MB
+log_max_bytes = "5MB"
 # 最多保留的日志文件个数（含当前文件；超出后自动删除最旧的），默认 6
 log_max_files = 6

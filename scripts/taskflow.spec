@@ -1,8 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
-# PyInstaller 打包配置：源码 main.py -> 单文件二进制 taskflow
+# PyInstaller 打包配置：源码 app/main.py -> 单文件二进制 taskflow
 # 说明：web/ 前端静态资源内嵌进二进制（datas），真正单文件运行，拷走 taskflow 一个文件即可。
-#       data/ 数据目录不打包，运行时在 conf.ini 指定位置自动生成（默认与二进制同目录 data/）。
-#       main.py 已适配 sys.frozen / _MEIPASS 路径定位；若同目录另有外置 web/ 也会优先按搜索顺序加载。
+#       data/ 数据目录不打包，运行时在 conf/conf.toml 指定位置自动生成（默认与二进制同目录 data/）。
+#       app/main.py 已适配 sys.frozen / _MEIPASS 路径定位；若同目录另有外置 web/ 也会优先按搜索顺序加载。
+import os
 from PyInstaller.utils.hooks import collect_submodules
 
 hiddenimports = []
@@ -17,8 +18,8 @@ hiddenimports += [
 ]
 
 a = Analysis(
-    ["main.py"],
-    pathex=[],
+    [os.path.join(SPECPATH, "..", "app", "main.py")],
+    pathex=[os.path.join(SPECPATH, "..", "app")],
     binaries=[],
     datas=[("web", "web")],  # 内嵌前端：_MEIPASS/web/ 下含 index.html、static/style.css、static/app.js
     hiddenimports=hiddenimports,

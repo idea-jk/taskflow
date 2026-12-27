@@ -7,7 +7,7 @@ Wants=network-online.target
 Type=simple
 # 安装目录：二进制与 data/、web/ 同级。若部署到别处，修改下面这一行。
 WorkingDirectory=/opt/taskflow
-ExecStart=/opt/taskflow/taskflow -conf /opt/taskflow/data/conf.ini -port 8080 -https false \
+ExecStart=/opt/taskflow/taskflow -conf /opt/taskflow/conf/conf.toml -port 8080 -https false \
   -db /opt/taskflow/data/data.db \
   -uploads /opt/taskflow/data/uploads \
   -backups /opt/taskflow/data/backups \

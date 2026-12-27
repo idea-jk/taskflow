@@ -12,11 +12,11 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-# 拷贝程序：源码 + 前端 + 入口脚本；conf.ini 作为首次启动模板
-COPY *.py ./
-COPY conf.ini ./
+# 拷贝程序：后端 app/ + 前端 web/ + 配置 conf/ + 入口脚本；conf/conf.toml 作为首次启动模板
+COPY app/ ./app/
+COPY conf/ ./conf/
 COPY web/ ./web/
-COPY docker-entrypoint.sh ./
+COPY scripts/docker-entrypoint.sh ./docker-entrypoint.sh
 RUN chmod +x docker-entrypoint.sh && mkdir -p /app/data
 
 EXPOSE 8080
