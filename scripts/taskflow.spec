@@ -17,11 +17,17 @@ hiddenimports += [
     "uvicorn.lifespan", "uvicorn.lifespan.on",
 ]
 
+# 本 spec 位于 scripts/，项目根目录为其上一级；所有资源路径均由 SPECPATH 锚定，
+# 避免相对路径被 PyInstaller 误解析为 scripts/web。
+ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
+APP_DIR = os.path.join(ROOT, "app")
+WEB_DIR = os.path.join(ROOT, "web")
+
 a = Analysis(
-    [os.path.join(SPECPATH, "..", "app", "main.py")],
-    pathex=[os.path.join(SPECPATH, "..", "app")],
+    [os.path.join(APP_DIR, "main.py")],
+    pathex=[APP_DIR],
     binaries=[],
-    datas=[("web", "web")],  # 内嵌前端：_MEIPASS/web/ 下含 index.html、static/style.css、static/app.js
+    datas=[(WEB_DIR, "web")],  # 内嵌前端：_MEIPASS/web/ 下含 index.html、static/style.css、static/app.js
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
