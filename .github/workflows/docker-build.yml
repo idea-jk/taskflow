@@ -1,13 +1,17 @@
 name: 构建多架构 Docker 镜像
 
 # 触发时机：
-#   - push 到 main/master 分支：自动更新 latest（无需任何版本号）
-#   - 打 v 开头的 tag（如 v0.0.1）：同时生成 latest 与 v0.0.1 等版本标签，
-#     并联动 binary-build.yml 自动发布对应版本的双架构二进制到 Releases
-#   - 手动触发（Actions 页面 Run workflow）：可不填版本号只更新 latest，
-#     也可填版本号（如 v0.0.1）额外打版本标签
+#   - push 到 main/master 分支：出 main / sha-xxxx 开发快照（不刷 latest）
+#   - 打 v 开头的 tag（如 v0.0.2）：生成 0.0.2（去掉 v 前缀）与 latest 版本标签，
+#     并联动 binary-build.yml 自动发布标题为 v0.0.2 的双架构二进制到 Releases
+#   - 手动触发（Actions 页面 Run workflow）：可不填版本号只出开发快照，
+#     也可填版本号（如 0.0.2 或 v0.0.2，镜像标签自动去掉 v）
+# 镜像版本标签统一不带 v 前缀，同时推送到两个仓库：
+#   - Docker Hub：idea-jk/taskflow:0.0.2   （docker pull idea-jk/taskflow:0.0.2）
+#   - GHCR：ghcr.io/idea-jk/taskflow:0.0.2 （docker pull ghcr.io/idea-jk/taskflow:0.0.2）
 # 每次把同一份代码构建成 amd64 与 arm64 两个架构，以同一个 manifest 推送到
-# GitHub Container Registry（GHCR），docker pull 时自动按本机架构选择。
+# Docker Hub 与 GitHub Container Registry（GHCR），docker pull 时自动按本机架构选择。
+# Docker Hub 需配置仓库 Secrets：DOCKERHUB_USERNAME、DOCKERHUB_TOKEN（Access Token）。
 on:
   push:
     branches: [main, master]
@@ -15,13 +19,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "可选：版本标签（如 v0.0.1，留空则只更新 latest）"
+        description: "可选：版本号（如 0.0.2 或 v0.0.2，镜像标签自动去 v；留空则只出开发快照）"
         required: false
         default: ""
 
 env:
   REGISTRY: ghcr.io
-  # 镜像名自动取「用户名/仓库名」，无需改；例如 ghcr.io/idea-jk/taskflow
+  # GHCR 镜像名自动取「用户名/仓库名」，无需改；例如 ghcr.io/idea-jk/taskflow
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
@@ -30,6 +34,9 @@ jobs:
     permissions:
       contents: read
       packages: write   # 推送镜像到 GHCR 所需权限
+    env:
+      # secrets 不能直接用于 if 条件，先转成 job 级环境变量再判断
+      HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME != '' }}
 
     steps:
       - name: 检出代码
@@ -51,22 +58,73 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # 登录 Docker Hub，使用仓库 Secrets 里的用户名与 Access Token
+      # 若未配置 DOCKERHUB_TOKEN，则跳过（只推 GHCR，构建不失败）
+      - name: 登录 Docker Hub
+        if: ${{ env.HAS_DOCKERHUB == 'true' }}
+        uses: docker/login-action@v3
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # 规范化版本号：镜像标签统一去掉 v 前缀（v0.0.2 -> 0.0.2）
+      # 同时计算要推送的镜像列表：GHCR 始终推，配置了 Docker Hub 凭证则一并推
+      - name: 规范化版本号（去掉 v 前缀）与镜像列表
+        id: norm
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          EVENT_NAME: ${{ github.event_name }}
+          GHCR_IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RAW="$INPUT_VERSION"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            RAW="$REF_NAME"
+          else
+            RAW=""
+          fi
+          VER="${RAW#v}"
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          if [ -n "$VER" ]; then
+            echo "is_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_release=false" >> "$GITHUB_OUTPUT"
+          fi
+          # 目标镜像列表（每行一个）：GHCR 必推；Docker Hub 凭证齐全才追加
+          {
+            echo "images<<EOF"
+            echo "$GHCR_IMAGE"
+            if [ -n "$DOCKERHUB_TOKEN" ] && [ -n "$DOCKERHUB_USER" ]; then
+              echo "$DOCKERHUB_USER/taskflow"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          # 明确提示本次推送目标，避免「静默跳过 Docker Hub」造成困惑
+          if [ -n "$DOCKERHUB_TOKEN" ] && [ -n "$DOCKERHUB_USER" ]; then
+            echo "::notice::Docker Hub 凭证已配置，本次同时推送到 Docker Hub 与 GHCR"
+          else
+            echo "::warning::未配置 DOCKERHUB_USERNAME / DOCKERHUB_TOKEN，本次仅推送 GHCR（跳过 Docker Hub，不影响构建）"
+          fi
+
       # 自动生成镜像标签：
-      #   - latest 只跟随「带版本号的发版」更新，永远指向最新 tag 的代码：
-      #     · 打 v0.0.1 tag  -> latest、v0.0.1、0.0.1、sha-xxxx
-      #     · 手动填 v0.0.1  -> latest、v0.0.1、sha-xxxx
+      #   - latest 与版本号只跟随「带版本号的发版」，且版本号不带 v：
+      #     · 打 v0.0.2 tag     -> latest、0.0.2、sha-xxxx
+      #     · 手动填 0.0.2/v0.0.2 -> latest、0.0.2、sha-xxxx
       #   - push main / 手动不填版本号 -> main、sha-xxxx（只出开发快照，不刷 latest）
       - name: 生成镜像标签与元数据
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ steps.norm.outputs.images }}
           tags: |
             type=ref,event=branch
-            type=ref,event=tag
-            type=semver,pattern={{version}}
-            type=raw,value=latest,enable=${{ github.ref_type == 'tag' || inputs.version != '' }}
-            type=raw,value=${{ inputs.version }},enable=${{ inputs.version != '' }}
+            type=raw,value=latest,enable=${{ steps.norm.outputs.is_release == 'true' }}
+            type=raw,value=${{ steps.norm.outputs.ver }},enable=${{ steps.norm.outputs.is_release == 'true' }}
             type=sha,prefix=sha-
 
       # 构建并推送多架构镜像（含 OCI provenance / SBOM 摘要）
