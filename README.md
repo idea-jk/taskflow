@@ -319,10 +319,6 @@ taskflow/
 │   ├── deploy_binary.sh / taskflow.service
 │   ├── docker-entrypoint.sh
 │   └── taskflow.spec   # PyInstaller 配置
-├── docs/               # 部署与发版指南
-│   ├── BINARY_DEPLOY.md
-│   ├── DEPLOY.md
-│   └── GITHUB.md
 ├── README.md           # 项目主文档
 ├── Dockerfile / docker-compose.yml / .env.example / requirements.txt
 └── .github/workflows/  # 多架构镜像 / 双架构二进制自动构建
