@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="TaskFlow">
+  <!-- E · 印章笃行：方印外框 + 流水笔触 + 落笔成勾 -->
+  <defs>
+    <linearGradient id="tfSealGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1e40af"/>
+      <stop offset="1" stop-color="#172554"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#tfSealGrad)"/>
+  <rect x="9" y="9" width="46" height="46" rx="8" fill="none" stroke="#93c5fd" stroke-width="2.2" opacity=".65"/>
+  <path d="M17 23 C23 19 27 27 33 23 C39 19 43 26 48 23" fill="none" stroke="#93c5fd" stroke-width="3" stroke-linecap="round" opacity=".85"/>
+  <path d="M18 38 L27 46 L46 30" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

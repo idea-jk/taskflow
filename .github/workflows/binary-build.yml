@@ -1,4 +1,4 @@
-name: 构建双架构单文件二进制
+name: 构建双架构 onedir 目录版
 
 # 触发时机：
 #   - 打 v 开头的 tag（如 v1.0.0）—— 推荐，自动生成对应版本 Release
@@ -48,7 +48,7 @@ jobs:
         uses: actions/checkout@v4
 
       # 在 glibc 2.34 容器内构建，保证产物兼容 CentOS 9 / RHEL 9（glibc 2.34）
-      - name: 在 rockylinux:9 容器构建单文件二进制（glibc 2.34）
+      - name: 在 rockylinux:9 容器构建 onedir 目录版（glibc 2.34）
         run: |
           docker run --rm \
             --platform ${{ matrix.platform }} \
@@ -66,18 +66,20 @@ jobs:
       # 校验产物架构与 runner 一致，防止异常环境产出错架构
       - name: 校验二进制架构
         run: |
-          file dist_release/taskflow-single/taskflow
+          file dist_release/taskflow-dir/taskflow/taskflow
           echo "预期架构：${{ matrix.arch }}"
           if [ "${{ matrix.arch }}" = "x86_64" ]; then
-            file dist_release/taskflow-single/taskflow | grep -q "x86-64"
+            file dist_release/taskflow-dir/taskflow/taskflow | grep -q "x86-64"
           else
-            file dist_release/taskflow-single/taskflow | grep -q "aarch64"
+            file dist_release/taskflow-dir/taskflow/taskflow | grep -q "aarch64"
           fi
 
       - name: 打包发行归档
         run: |
+          # 归档顶层即 taskflow/ 目录，解压到 /data/project 后正好得到
+          # /data/project/taskflow/taskflow 与 conf/conf.toml
           tar -czf "taskflow-linux-${{ matrix.arch }}.tar.gz" \
-            -C dist_release/taskflow-single taskflow conf README.txt
+            -C dist_release/taskflow-dir taskflow
           sha256sum "taskflow-linux-${{ matrix.arch }}.tar.gz" \
             > "taskflow-linux-${{ matrix.arch }}.tar.gz.sha256"
           cat "taskflow-linux-${{ matrix.arch }}.tar.gz.sha256"

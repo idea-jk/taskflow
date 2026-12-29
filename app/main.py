@@ -1369,7 +1369,8 @@ async def static_file(fname: str):
     p = _find_static(fname)
     if p:
         media = {".css": "text/css", ".js": "application/javascript",
-                 ".ico": "image/x-icon", ".png": "image/png"}.get(
+                 ".ico": "image/x-icon", ".png": "image/png",
+                 ".svg": "image/svg+xml"}.get(
                      os.path.splitext(p)[1], "application/octet-stream")
         # 关键：静态资源禁用强缓存，确保用户替换文件后刷新即生效
         return FileResponse(p, media_type=media,

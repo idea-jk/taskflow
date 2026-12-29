@@ -13,17 +13,22 @@ fi
 SRC="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$INSTALL_DIR/data/certs" "$INSTALL_DIR/data/uploads" "$INSTALL_DIR/data/backups" "$INSTALL_DIR/conf"
 
-# 复制程序文件（若从发行目录内直接运行，cp 到自身会报错，做个判断）
+# 复制 onedir 目录版（taskflow/ 内含主程序与 _internal/；若从发行目录内直接运行则跳过）
 if [ "$SRC" != "$INSTALL_DIR" ]; then
-  cp -f "$SRC/taskflow" "$INSTALL_DIR/taskflow"
-  rm -rf "$INSTALL_DIR/web"
-  [ -d "$SRC/web" ] && cp -r "$SRC/web" "$INSTALL_DIR/web"
+  APP_SRC="$SRC/taskflow"
+  [ -d "$APP_SRC" ] || APP_SRC="$SRC"
+  rm -rf "$INSTALL_DIR/_internal"
+  cp -r "$APP_SRC/." "$INSTALL_DIR/"
 fi
 chmod +x "$INSTALL_DIR/taskflow"
 
 # 首次部署生成配置文件（不覆盖已有；提供 TOML 模板，兼容老 conf.ini）
 if [ ! -f "$INSTALL_DIR/conf/conf.toml" ] && [ ! -f "$INSTALL_DIR/data/conf.ini" ]; then
-  cp "$SRC/conf/conf.toml" "$INSTALL_DIR/conf/conf.toml"
+  if [ -f "$SRC/taskflow/conf/conf.toml" ]; then
+    cp "$SRC/taskflow/conf/conf.toml" "$INSTALL_DIR/conf/conf.toml"
+  elif [ -f "$SRC/conf/conf.toml" ]; then
+    cp "$SRC/conf/conf.toml" "$INSTALL_DIR/conf/conf.toml"
+  fi
 fi
 # 准备 systemd 单元模板
 if [ -f "$SRC/taskflow.service" ]; then

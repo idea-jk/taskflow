@@ -1,5 +1,9 @@
 # TaskFlow · 笃行不怠
 
+<p align="center">
+  <img src="docs/assets/taskflow-banner.png" width="900" alt="TaskFlow · 笃行不怠">
+</p>
+
 <p align="center">  
   <img alt="python" src="https://img.shields.io/badge/Python-3.11-3776AB?logo=python\&logoColor=white">  
   <img alt="fastapi" src="https://img.shields.io/badge/FastAPI-009688?logo=fastapi\&logoColor=white">  
@@ -9,7 +13,7 @@
 </p>
 
 <p align="center">**把需求、任务与每天的节奏，收进一个轻快的工作台。**  
-一个 Docker 容器、或一个单文件二进制，开箱即用；数据落在本机 SQLite，自托管可控。</p>
+一个 Docker 容器、或一个 onedir 目录版，开箱即用；数据落在本机 SQLite，自托管可控。</p>
 
 > 「需求 → 任务 → 完成」核心闭环，做轻做简。仅供个人与团队自托管使用。
 
@@ -117,7 +121,7 @@ rm -rf ./data
 
 | 方式                    | 适合场景                                                                |
 | --------------------- | ------------------------------------------------------------------- |
-| Linux 单文件二进制          | 无 Docker 的内网 / 离线机器，前端已内嵌，拷走 `taskflow` 一个文件即可运行                    |
+| Linux onedir 目录版         | 无 Docker 的内网 / 离线机器，前端已内嵌，拷走整个 `taskflow/` 目录即可运行                   |
 | 上传 GitHub + 多架构镜像自动构建 | 推送源码后由 GitHub Actions 自动构建 `linux/amd64` 与 `linux/arm64` 镜像并推送 GHCR |
 
 Docker Compose 的常用命令见上方「快速开始」与「升级与卸载」。三种方式程序完全一致，功能无差异。
@@ -152,7 +156,7 @@ Docker Compose 的常用命令见上方「快速开始」与「升级与卸载�
 | -------------- | -------------------------------------------- |
 | `-port`        | 指定监听端口，如 `-port 8080`                        |
 | `-https`       | `true` / `false`，`false` 强制 HTTP             |
-| `-conf` / `-c` | 指定配置文件，如 `-c conf/conf.toml`；二进制下 `-c` 为单文件启动的常用写法 |
+| `-conf` / `-c` | 指定配置文件，如 `-c conf/conf.toml`；二进制下 `-c` 为常用写法 |
 | `-db`          | 指定数据库文件，如 `-db data/test.db`                 |
 
 </details>
@@ -315,7 +319,7 @@ taskflow/
 │       ├── style.css   # 全部样式
 │       └── app.js      # 全部交互逻辑
 ├── scripts/            # 构建与部署脚本
-│   ├── build_binary.sh # 一键打包单文件二进制
+│   ├── build_binary.sh # 一键打包 onedir 目录版
 │   ├── deploy_binary.sh / taskflow.service
 │   ├── docker-entrypoint.sh
 │   └── taskflow.spec   # PyInstaller 配置
@@ -324,7 +328,7 @@ taskflow/
 └── .github/workflows/  # 多架构镜像 / 双架构二进制自动构建
 ```
 
-技术栈：后端 Python 3.11 + FastAPI + SQLite；前端原生 JS + CSS，无打包器；容器 `python:3.11-slim`；二进制由 PyInstaller 将 `web/` 内嵌为单文件。
+技术栈：后端 Python 3.11 + FastAPI + SQLite；前端原生 JS + CSS，无打包器；容器 `python:3.11-slim`；二进制由 PyInstaller 以 onedir 模式将 `web/` 内嵌到 `_internal/`。
 
 ## 安全说明
 
@@ -337,10 +341,5 @@ taskflow/
 
 - 首页不提供导出 Excel；导出集中在需求管理与任务管理，按筛选结果生成。
 - 逻辑删除不做回收站 / 恢复，数据留在库中、界面不再展示；附件物理文件交由 GC 清理。
-- 单文件二进制为构建机同架构产物（x86_64 构建即 x86_64 二进制）；需要 arm64 请用 Docker 多架构镜像。
+- 目录版二进制为构建机同架构产物（x86_64 构建即 x86_64）；需要 arm64 请用 Docker 多架构镜像或 Actions 双架构构建。
 - AI 功能默认关闭，需在「设置 → AI 设置」启用并配置云端 API 或本地 Ollama。
-
-## 许可与致谢
-
-- 本项目为自托管任务管理工具。
-- 依赖 FastAPI、Uvicorn、openpyxl、PyInstaller 等开源组件，感谢各自维护者。
