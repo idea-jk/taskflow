@@ -151,5 +151,7 @@ jobs:
           body_path: ${{ steps.notes.outputs.has_notes == 'true' && 'release_notes.txt' || '' }}
           generate_release_notes: true
           files: release_files/*
+          # 同版本重跑时覆盖已存在的同名 Release 资产，避免旧 onedir 包顶掉新 onefile 包
+          overwrite_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
