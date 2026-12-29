@@ -323,10 +323,6 @@ taskflow/
 │   ├── deploy_binary.sh / taskflow.service
 │   ├── docker-entrypoint.sh
 │   └── taskflow.spec   # PyInstaller 配置
-├── docs/               # 部署与发版指南
-│   ├── BINARY_DEPLOY.md
-│   ├── DEPLOY.md
-│   └── GITHUB.md
 ├── README.md           # 项目主文档
 ├── Dockerfile / docker-compose.yml / .env.example / requirements.txt
 └── .github/workflows/  # 多架构镜像 / 双架构二进制自动构建
@@ -347,8 +343,3 @@ taskflow/
 - 逻辑删除不做回收站 / 恢复，数据留在库中、界面不再展示；附件物理文件交由 GC 清理。
 - 单文件二进制为构建机同架构产物（x86_64 构建即 x86_64 二进制）；需要 arm64 请用 Docker 多架构镜像。
 - AI 功能默认关闭，需在「设置 → AI 设置」启用并配置云端 API 或本地 Ollama。
-
-## 许可与致谢
-
-- 本项目为自托管任务管理工具。
-- 依赖 FastAPI、Uvicorn、openpyxl、PyInstaller 等开源组件，感谢各自维护者。
