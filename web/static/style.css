@@ -189,8 +189,9 @@ main { flex: 1; min-width: 0; padding: 20px 26px; }
 .att-thumb { width: 44px; height: 44px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line);
   cursor: zoom-in; flex: 0 0 auto; }
 .att-imgs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
-.att-img-item { display: inline-flex; align-items: center; }
-.att-img-fallback { font-size: 12px; padding: 4px 8px; border: 1px dashed var(--line); border-radius: 8px; }
+.att-img-item { display: inline-flex; align-items: center; max-width: 100%; min-width: 0; }
+.att-img-fallback { font-size: 12px; padding: 4px 8px; border: 1px dashed var(--line); border-radius: 8px;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .atts .att-thumb { width: 56px; height: 56px; }
 .mob-back { display: none; }
 
@@ -338,12 +339,45 @@ html[data-theme="dark"] .tag.purple { background: #3b2454; color: #d8b4fe; }
 .tab.active { color: var(--brand); border-bottom-color: var(--brand); font-weight: 600; }
 .perm-table td, .perm-table th { text-align: center; }
 .perm-table td:first-child, .perm-table th:first-child { text-align: left; }
-.switch { position: relative; width: 40px; height: 22px; display: inline-block; }
+/* 开关固定尺寸，移动端不被长文案挤压变形 */
+.switch { position: relative; width: 44px; height: 24px; display: inline-block; flex: 0 0 44px; }
 .switch input { opacity: 0; width: 0; height: 0; }
 .slider { position: absolute; inset: 0; background: #cbd5e1; border-radius: 999px; cursor: pointer; transition: .2s; }
-.slider:before { content: ""; position: absolute; height: 16px; width: 16px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: .2s; }
+.slider:before { content: ""; position: absolute; height: 18px; width: 18px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: .2s; box-shadow: 0 1px 3px rgba(0,0,0,.15); }
 .switch input:checked + .slider { background: var(--brand); }
-.switch input:checked + .slider:before { transform: translateX(18px); }
+.switch input:checked + .slider:before { transform: translateX(20px); }
+.sw-list { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin: 10px 0 14px; }
+.sw-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 14px; border-bottom: 1px solid var(--line2); }
+.sw-row:last-child { border-bottom: none; }
+.sw-lbl { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; color: var(--text); line-height: 1.5; word-break: break-word; }
+.sw-lbl small { display: block; font-size: 11.5px; font-weight: 400; color: var(--muted); margin-top: 3px; }
+.sec-save { background: var(--brand); color: #fff; border: 0; border-radius: 9px; padding: 7px 18px; font-size: 12.5px;
+  font-weight: 600; cursor: pointer; font-family: inherit; display: inline-block; }
+.sec-save:hover { background: var(--brand-d); }
+/* Excel 导入与模板下载按钮紧凑并排；与右侧存储空间清理按钮组底部水平平行对齐 */
+.excel-btns, .mig-btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; }
+.excel-btns button, .mig-btn-row button { flex: 0 0 auto; height: 32px; box-sizing: border-box; padding: 6px 12px; white-space: nowrap; }
+.migrate-grid > .mig-half { display: flex; flex-direction: column; min-width: 0; }
+.migrate-grid > .mig-half > p { flex: 1 0 auto; }
+.mig-half .mig-tip { font-size: 13px; color: var(--muted); margin-top: 8px; }
+.mig-half .mig-tip:empty { display: none; }
+/* 成员管理操作按钮 PC 端一排显示 */
+.ops-nowrap { display: flex; gap: 6px; flex-wrap: nowrap; white-space: nowrap; }
+.card-tbl td.op-cell { white-space: nowrap; }
+/* 外观页下拉框：样式与 AI 设置「对话模型来源」一致，限宽避免过长 */
+.form-row select.ap-select { width: 220px; max-width: 100%; box-sizing: border-box; margin-top: 6px;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); color: var(--text); font-family: inherit; font-size: 13px; }
+.form-row:has(> select.ap-select) label { margin-bottom: 12px; }
+/* 安全策略：失败锁定阈值与锁定时长紧挨，设备数阈值稍作分隔 */
+.sec-nums { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
+.sec-nums .pair { display: flex; align-items: flex-end; gap: 8px; }
+.sec-nums .form-row { margin-bottom: 0; width: 128px; max-width: none; }
+.sec-nums .form-row.wide { width: 200px; }
+.sec-nums .form-row label { font-size: 12.5px; white-space: nowrap; }
+/* 登录设备板块（位于单账号最多登录设备数下方） */
+.dev-sub { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
+.dev-sub .sub-t { font-size: 12.5px; font-weight: 700; color: var(--muted); margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
 .form-row { margin-bottom: 16px; max-width: 420px; }
 .form-row label { display: block; font-size: 13px; font-weight: 600; color: #374151; margin-bottom: 6px; }
 .form-row input[type=text], .form-row input[type=password], .form-row input[type=number] {
@@ -381,14 +415,14 @@ html[data-theme="dark"] .tag.purple { background: #3b2454; color: #d8b4fe; }
 .mfoot button:not(.primary):hover { background: #f9fafb; }
 .mfoot .primary { padding: 8px 18px; font-size: 14px; }
 .atts-box { margin-top: 4px; }
-.att { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 13px; }
-.att a { color: var(--brand); cursor: pointer; text-decoration: none; }
-.att .muted { color: var(--faint); }
-.att .del { margin-left: auto; border: none; background: transparent; color: var(--faint); font-size: 16px; cursor: pointer; }
+.att { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 13px; min-width: 0; }
+.att a { color: var(--brand); cursor: pointer; text-decoration: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att .muted { color: var(--faint); flex: none; }
+.att .del { margin-left: auto; border: none; background: transparent; color: var(--faint); font-size: 16px; cursor: pointer; flex: none; }
 .att .del:hover { color: #dc2626; }
-.atts { margin-top: 6px; font-size: 12px; color: var(--muted); }
+.atts { margin-top: 6px; font-size: 12px; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
 .atts-title { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 6px; padding-left: 8px; border-left: 3px solid var(--brand); }
-.atts a { color: var(--brand); cursor: pointer; text-decoration: none; }
+.atts a { color: var(--brand); cursor: pointer; text-decoration: none; display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 
 /* ---------- 图片预览层（当前界面内，滚轮/双指缩放） ---------- */
 .iv-wrap { position: fixed; inset: 0; z-index: 400; display: flex; flex-direction: column; }
@@ -480,7 +514,8 @@ html[data-theme="dark"] .tag.purple { background: #3b2454; color: #d8b4fe; }
     gap: 12px; white-space: normal; text-align: right; font-size: 13px; }
   .card-tbl td::before { content: attr(data-label); flex: 0 0 auto; color: var(--muted); font-size: 12px;
     font-weight: 600; text-align: left; }
-  .card-tbl td.op-cell { flex-wrap: wrap; justify-content: flex-end; }
+  .card-tbl td.op-cell { flex-wrap: wrap; justify-content: flex-end; white-space: normal; }
+  .card-tbl td.op-cell .ops-nowrap { flex-wrap: wrap; justify-content: flex-end; }
   .card-tbl td.op-cell::before { margin-right: auto; }
   .card-tbl td.op-cell .ghost2 { margin: 2px 0 2px 4px; }
   .card-tbl td.empty { display: block; text-align: center; }
@@ -904,4 +939,43 @@ html[data-theme="dark"] .dp-pop .p-day.sel:hover { background:var(--brand-d); co
   .dp:not(.has-val) .clr { display:none !important }
   .dp:not(.has-val):hover .car { display:block }
   .dp:not(.has-val).hide-car .car { display:none }
+}
+
+/* ---------- D4 品牌图标与页头说明 ---------- */
+.brand-ico { width: 22px; height: 22px; vertical-align: -4px; margin-right: 6px; flex: none; }
+.auth-brand .brand-ico, .brand .brand-ico { width: 26px; height: 26px; vertical-align: -5px; }
+.rail-brand .brand-ico { width: 26px; height: 26px; vertical-align: middle; margin: 0; }
+.mob-menu { display: none; border: 0; background: transparent; color: var(--text); font-size: 18px; cursor: pointer; padding: 2px 6px; }
+.ph-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.ph-desc { display: none; }
+
+/* ---------- 标签组件（纯文字，无 # 号，最多 5 个） ---------- */
+.item-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.tag-editor { border: 1px solid var(--line); border-radius: 9px; padding: 8px; background: var(--gray-bg); margin-top: 4px; }
+.tg-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.tg-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid transparent; }
+.tg-chip.auto { background: var(--brand-l); color: var(--brand); border-color: #bfdbfe; }
+.tg-chip.custom { background: #f5f3ff; color: #7c3aed; border-color: #ddd6fe; }
+.tg-chip b { cursor: pointer; font-weight: 700; opacity: .65; }
+.tg-chip b:hover { opacity: 1; }
+.tg-input { flex: 1; min-width: 140px; border: 0; outline: none; background: transparent; color: var(--text); font-size: 12px; padding: 3px 4px; font-family: inherit; }
+.tg-bar { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 6px; font-size: 11px; color: var(--muted); }
+.tg-bar a { cursor: pointer; color: var(--brand); font-weight: 600; }
+.lnk { color: var(--brand); cursor: pointer; font-weight: 600; }
+
+/* ---------- 登录设备 ---------- */
+.dev-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.dev-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--line2); font-size: 13px; }
+.dev-row .mini { margin-top: 3px; font-size: 11px; }
+
+/* ---------- 移动端：左侧竖栏 + 页头说明（灵感输入栏与 PC 端一致） ---------- */
+@media (max-width: 900px) {
+  main { padding-left: 62px; padding-bottom: 24px; }
+  .mob-menu { display: inline-block; }
+  .ph-desc { display: block; width: 100%; margin: 2px 0 0; font-size: 12px; color: var(--muted); line-height: 1.45; }
+  .sec-nums .pair { width: 100%; }
+  .sec-nums .form-row.wide { width: 100%; }
+  .inbox-acts { display: flex; flex-direction: column; align-items: stretch; }
+  .inbox-acts button { width: 100%; text-align: center; }
+  .sw-row { align-items: flex-start; padding: 12px; }
 }

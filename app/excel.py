@@ -105,13 +105,18 @@ def _safe_cell_value(val):
     return val
 
 
+def _latest_sort_key(x):
+    """按最后保存时间排序（新建时等于创建时间），列表与表格统一口径。"""
+    return x.get("updatedAt") or x.get("createdAt") or 0
+
+
 def build_table(view, reqs, tasks):
     """返回统一表格数据：{title, columns, rows}。页面视图与 Excel 共用。"""
     schema = SCHEMAS.get(view, SCHEMAS["home"])
     req_map = {r.get("id"): r for r in reqs}
     rows = []
     if view == "home":
-        for r in sorted(reqs, key=lambda x: -(x.get("createdAt") or 0)):
+        for r in sorted(reqs, key=lambda x: -_latest_sort_key(x)):
             sub = [t for t in tasks if t.get("requirementId") == r.get("id")]
             done = len([t for t in sub if t.get("status") == "done"])
             pct = round(done / len(sub) * 100) if sub else 0
@@ -124,7 +129,7 @@ def build_table(view, reqs, tasks):
                 "_reqId": r.get("id"),
             })
     elif view == "req":
-        for i, r in enumerate(sorted(reqs, key=lambda x: -(x.get("createdAt") or 0)), 1):
+        for i, r in enumerate(sorted(reqs, key=lambda x: -_latest_sort_key(x)), 1):
             sub = [t for t in tasks if t.get("requirementId") == r.get("id")]
             done = len([t for t in sub if t.get("status") == "done"])
             pct = round(done / len(sub) * 100) if sub else 0
@@ -143,10 +148,10 @@ def build_table(view, reqs, tasks):
             if pid:
                 by_parent.setdefault(pid, []).append(t)
         for lst in by_parent.values():
-            lst.sort(key=lambda x: x.get("createdAt") or 0)
+            lst.sort(key=lambda x: -_latest_sort_key(x))
         all_ids = {t.get("id") for t in tasks}
         roots = sorted([t for t in tasks if not t.get("parentId") or t.get("parentId") not in all_ids],
-                       key=lambda x: x.get("createdAt") or 0)
+                       key=lambda x: -_latest_sort_key(x))
         emitted = set()
 
         def add_row(t, no):
@@ -179,7 +184,7 @@ def build_table(view, reqs, tasks):
             walk(m, str(mi), {m.get("id")})
         # 兜底：处于环中、parentId 互相指向的任务也要出现在表格中，避免遗漏
         for t in sorted([x for x in tasks if x.get("id") not in emitted],
-                        key=lambda x: x.get("createdAt") or 0):
+                        key=lambda x: -_latest_sort_key(x)):
             if t.get("id") in emitted:  # 可能已在上一轮递归中被输出
                 continue
             walk(t, str(len(rows) + 1), {t.get("id")})

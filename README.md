@@ -63,7 +63,7 @@
 ### 三步启动
 
 ```bash
-git clone https://github.com/<你的用户名>/taskflow.git
+git clone https://github.com/idea-jk/taskflow.git
 cd taskflow
 cp .env.example .env && docker compose up -d --build
 ```

@@ -26,11 +26,27 @@
   </defs>
 </svg>
 
+<!-- D4 · 叠卡渐升品牌图标（暖橙→琥珀，导航/移动端/登录页共用） -->
+<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+  <defs>
+    <linearGradient id="brandD4" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f97316"/>
+      <stop offset="100%" stop-color="#fbbf24"/>
+    </linearGradient>
+    <symbol id="ico-brand" viewBox="0 0 96 96">
+      <circle cx="48" cy="48" r="44" fill="url(#brandD4)"/>
+      <rect x="18" y="40" width="28" height="28" rx="9" fill="#fff" opacity=".45"/>
+      <rect x="33" y="30" width="30" height="30" rx="10" fill="#fff" opacity=".75"/>
+      <rect x="48" y="20" width="30" height="30" rx="10" fill="#fff"/>
+    </symbol>
+  </defs>
+</svg>
+
 <!-- 登录 / 注册视图 -->
 <div id="authView" class="auth-wrap">
   <div class="code-layer" id="codeLayer" aria-hidden="true"></div>
   <div class="auth-card">
-    <div class="auth-brand">🗂️ TaskFlow</div>
+    <div class="auth-brand"><svg class="brand-ico" viewBox="0 0 96 96" aria-hidden="true"><use href="#ico-brand"/></svg> TaskFlow</div>
     <div class="auth-sub">简洁 · 好用 · 安全的项目任务管理</div>
     <div class="auth-tabs">
       <button class="atab active" data-tab="login">登录</button>
@@ -63,20 +79,20 @@
 <div id="appShell" class="app-shell" hidden>
   <div class="scrim" id="scrim" onclick="toggleSidebar(false)"></div>
 
-  <!-- 移动端左侧竖列图标栏（可展开/收拢） -->
+  <!-- 移动端左侧图标栏（图标竖排，点击品牌图标展开抽屉菜单） -->
   <div class="mobile-rail" id="mobileRail">
-    <button class="rail-brand" onclick="toggleSidebar()" title="展开菜单">🗂️</button>
-    <button class="rail-btn" data-key="home" onclick="navClick('home')" title="首页">🏠</button>
-    <button class="rail-btn" data-key="req" onclick="navClick('req')" title="需求管理">📋</button>
-    <button class="rail-btn" data-key="task" onclick="navClick('task')" title="任务管理">☑️</button>
-    <button class="rail-btn" id="railInbox" data-key="inbox" onclick="navClick('inbox')" title="收集箱">📥</button>
-    <button class="rail-btn" id="railAi" data-key="ai" onclick="navClick('ai')" title="AI 助手"><svg class="ai-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-ai"/></svg></button>
-    <button class="rail-btn" data-key="setting" onclick="navClick('setting')" title="设置">⚙️</button>
+    <button class="rail-brand" onclick="toggleSidebar()" title="展开菜单" aria-label="菜单"><svg class="brand-ico" viewBox="0 0 96 96" aria-hidden="true"><use href="#ico-brand"/></svg></button>
+    <button class="rail-btn" data-key="home" data-label="首页" onclick="navClick('home')" title="首页">🏠</button>
+    <button class="rail-btn" data-key="req" data-label="需求" onclick="navClick('req')" title="需求管理">📋</button>
+    <button class="rail-btn" data-key="task" data-label="任务" onclick="navClick('task')" title="任务管理">☑️</button>
+    <button class="rail-btn" id="railInbox" data-key="inbox" data-label="灵感" onclick="navClick('inbox')" title="灵感">💡</button>
+    <button class="rail-btn" id="railAi" data-key="ai" data-label="AI" onclick="navClick('ai')" title="AI 助手"><svg class="ai-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-ai"/></svg></button>
+    <button class="rail-btn" data-key="setting" data-label="设置" onclick="navClick('setting')" title="设置">⚙️</button>
   </div>
 
   <aside class="nav-side" id="navSide">
     <div class="nav-top">
-      <div class="brand">🗂️ TaskFlow</div>
+      <div class="brand"><svg class="brand-ico" viewBox="0 0 96 96" aria-hidden="true"><use href="#ico-brand"/></svg> TaskFlow</div>
       <button class="collapse-btn" onclick="toggleSidebar()" title="收起/展开侧栏">«</button>
       <button class="hamburger" onclick="toggleSidebar()">☰</button>
     </div>

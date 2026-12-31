@@ -111,7 +111,7 @@ def _find_static(fname):
                 return p
     return None
 BACKUP_DIR = "data/backups"
-ONLINE = {"home": "首页", "req": "需求管理", "task": "任务管理", "inbox": "收集箱", "setting": "设置", "ai": "AI 助手"}
+ONLINE = {"home": "首页", "req": "需求管理", "task": "任务管理", "inbox": "灵感", "setting": "设置", "ai": "AI 助手"}
 
 
 # ============================================================
@@ -148,6 +148,86 @@ def now_ms():
 
 def rand():
     return "".join(secrets.token_hex(1)) + A.new_id()
+
+
+# ---------- 标签（纯文字、无 # 号、最多 5 个、自动提取可编辑） ----------
+TAG_STOP = {
+    "我们", "你们", "他们", "这个", "那个", "可以", "需要", "应该", "已经", "进行",
+    "是否", "如何", "什么", "一下", "一些", "以及", "或者", "因为", "所以", "如果",
+    "但是", "然后", "关于", "没有", "不是", "就是", "这里", "那里", "现在", "今天",
+    "明天", "昨天", "大家", "一起", "一个", "两个", "三个", "问题", "事项", "内容",
+    "标题", "描述", "详细", "具体", "直接", "使用", "通过", "按照", "根据", "对于",
+    "并且", "同时", "还有", "主要", "相关", "每个", "所有", "部分", "第一", "第二",
+}
+TAG_HINT = (
+    "移动端", "安全策略", "布局修复", "版本发布", "清单", "讨论", "标签", "权限",
+    "登录", "设备", "备份", "恢复", "导出", "导入", "模板", "日期", "首页", "看板",
+    "热力图", "时间线", "需求", "任务", "灵感", "文档", "说明", "测试", "设计",
+    "发布", "上线", "部署", "服务器", "证书", "日志", "字体", "颜色", "外观", "主题",
+    "深色", "浅色", "开关", "按钮", "弹窗", "菜单", "导航", "搜索", "筛选", "统计",
+    "报表", "审计", "成员", "账户", "密码", "注册", "通知", "反馈", "异常", "报错",
+    "修复", "优化", "调整", "更新", "同步", "清理", "缓存", "数据", "附件", "文件",
+    "图片", "表格", "Excel", "JSON", "API", "AI", "HTTPS", "systemd", "SELinux",
+    "Docker", "GitHub", "Linux",
+)
+
+
+def norm_tags(tags):
+    """归一化标签：纯文字（去 # 号）、去空去重、最多 5 个、单个最长 30 字。"""
+    out, seen = [], set()
+    for t in (tags if isinstance(tags, list) else []):
+        s = str(t or "").strip().lstrip("#").strip()[:30]
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+        if len(out) >= 5:
+            break
+    return out
+
+
+def extract_tags(text, limit=5):
+    """从标题+内容 / 书写内容自动提取关键词标签（纯文字，最多 5 个）。
+    优先命中业务词表，再补英文词与中文高频词；用户可在前端增删改。
+    """
+    s = str(text or "").replace("#", " ")
+    low = s.lower()
+    found = []
+    for kw in TAG_HINT:
+        if kw.lower() in low and kw not in found:
+            found.append(kw)
+            if len(found) >= limit:
+                return norm_tags(found)
+    for w in re.findall(r"[A-Za-z][A-Za-z0-9_-]{1,20}", s):
+        if w.lower() not in {x.lower() for x in found}:
+            found.append(w)
+            if len(found) >= limit:
+                return norm_tags(found)
+    if len(found) < limit:
+        chunks = re.findall(r"[\u4e00-\u9fa5]{2,}", s)
+        grams = {}
+        for ch in chunks:
+            for n in (3, 2):
+                for i in range(len(ch) - n + 1):
+                    g = ch[i:i + n]
+                    if g in TAG_STOP or any(g in f or f in g for f in found):
+                        continue
+                    grams[g] = grams.get(g, 0) + 1
+        for g, _ in sorted(grams.items(), key=lambda kv: (-kv[1], -len(kv[0])))[:limit - len(found)]:
+            found.append(g)
+    return norm_tags(found[:limit])
+
+
+def max_login_devices():
+    """单账号最多同时登录设备数（1–10，默认 3，管理员可在安全策略调整）。"""
+    sec = store.get_setting("security", {}) or {}
+    try:
+        return max(1, min(10, int(sec.get("maxDevices", 3))))
+    except (TypeError, ValueError):
+        return 3
+
+
+def active_sessions(user):
+    return [s for s in ((user or {}).get("sessions") or []) if isinstance(s, dict) and s.get("sid")]
 
 
 # ---------- Pydantic ----------
@@ -202,6 +282,8 @@ class Task(BaseModel):
     updatedAt: int = 0
     attachments: List[Attachment] = []
     history: List[History] = []
+    # None 表示未传标签（由服务端自动提取）；[] 表示用户清空标签
+    tags: Optional[List[str]] = None
 
 
 class RegisterReq(BaseModel):
@@ -412,7 +494,8 @@ async def register(req: RegisterReq, request: Request):
     })
     sid = A.new_id()
     user = store.update_user(user["id"], {
-        "sessions": [{"sid": sid, "ip": client_ip(request), "loginAt": now_ms()}],
+        "sessions": [{"sid": sid, "ip": client_ip(request), "loginAt": now_ms(),
+                      "ua": request.headers.get("user-agent", "")[:120]}],
         "lastLogin": now_ms()})
     token = A.make_token(user, A.get_secret(store), sid)
     audit(request, user, "register", "注册账户 %s%s" % (name, "（首个管理员）" if is_first else ""))
@@ -445,8 +528,11 @@ async def login(req: LoginReq, request: Request):
         audit(request, user, "login_failed", "密码错误 累计 %d 次" % fa)
         raise HTTPException(status_code=400, detail="账户或密码错误")
     sid = A.new_id()
-    sessions = (user.get("sessions") or [])[-9:]
-    sessions.append({"sid": sid, "ip": client_ip(request), "loginAt": now_ms()})
+    # 单账号登录设备数限制：超出后自动淘汰最旧会话（同一浏览器多标签页共用 sid，算 1 台）
+    limit = max_login_devices()
+    sessions = active_sessions(user)[-(limit - 1):] if limit > 1 else []
+    sessions.append({"sid": sid, "ip": client_ip(request), "loginAt": now_ms(),
+                     "ua": request.headers.get("user-agent", "")[:120]})
     user = store.update_user(user["id"], {
         "sessions": sessions, "lastLogin": now_ms(), "failedAttempts": 0,
         "lockedUntil": 0})
@@ -468,6 +554,39 @@ async def logout(request: Request, user=Depends(get_current_user)):
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(A.COOKIE_NAME, path="/")
     return resp
+
+
+@app.get("/api/auth/sessions")
+async def my_sessions(request: Request, user=Depends(get_current_user)):
+    """当前账户的在线设备列表（按登录时间升序），标记当前设备。"""
+    token = request.cookies.get(A.COOKIE_NAME, "")
+    cur_sid = (A.decode_token(token, A.get_secret(store)) or {}).get("sid")
+    items = [dict(s, current=(s.get("sid") == cur_sid)) for s in active_sessions(user)]
+    return {"maxDevices": max_login_devices(), "items": items}
+
+
+@app.post("/api/auth/sessions/logout-others")
+async def logout_other_sessions(request: Request, user=Depends(get_current_user)):
+    """本人自助退出其他设备，仅保留当前会话。"""
+    token = request.cookies.get(A.COOKIE_NAME, "")
+    cur_sid = (A.decode_token(token, A.get_secret(store)) or {}).get("sid")
+    keep = [s for s in active_sessions(user) if cur_sid and s.get("sid") == cur_sid]
+    store.update_user(user["id"], {"sessions": keep})
+    audit(request, user, "logout_others", "退出其他设备")
+    return {"ok": True}
+
+
+@app.delete("/api/auth/sessions/{sid}")
+async def kick_my_session(sid: str, request: Request, user=Depends(get_current_user)):
+    """普通成员踢出自己名下的某一台设备（不可踢当前设备）。"""
+    token = request.cookies.get(A.COOKIE_NAME, "")
+    cur_sid = (A.decode_token(token, A.get_secret(store)) or {}).get("sid")
+    if sid == cur_sid:
+        raise HTTPException(status_code=400, detail="不能踢出当前设备，请使用退出登录")
+    sessions = [s for s in active_sessions(user) if s.get("sid") != sid]
+    store.update_user(user["id"], {"sessions": sessions})
+    audit(request, user, "kick_session", "退出一台其他设备")
+    return {"ok": True}
 
 
 @app.get("/api/auth/me")
@@ -540,7 +659,9 @@ async def list_users(user=Depends(require_admin)):
     for u in rows:
         u.pop("pwdHash", None)
         u.pop("salt", None)
-        u["onlineCount"] = len(u.get("sessions") or [])
+        sess = active_sessions(u)
+        u["sessions"] = sess
+        u["onlineCount"] = len(sess)
     return rows
 
 
@@ -595,6 +716,18 @@ async def update_user_status(uid: str, request: Request,
     return {"ok": True}
 
 
+@app.delete("/api/users/{uid}/sessions/{sid}")
+async def admin_kick_session(uid: str, sid: str, request: Request, admin=Depends(require_admin)):
+    """管理员强制踢出指定账户的某一台在线设备。"""
+    tgt = store.get_user(uid)
+    if not tgt:
+        raise HTTPException(status_code=404, detail="账户不存在")
+    sessions = [s for s in active_sessions(tgt) if s.get("sid") != sid]
+    store.update_user(uid, {"sessions": sessions})
+    audit(request, admin, "kick_session", "强制下线账户 %s 的一台设备" % tgt.get("username"))
+    return {"ok": True}
+
+
 # ================= 设置：权限 / 安全 / 审计 =================
 @app.get("/api/settings/permissions")
 async def get_permissions(user=Depends(get_current_user)):
@@ -642,7 +775,21 @@ async def get_security(user=Depends(get_current_user)):
 
 @app.put("/api/settings/security")
 async def put_security(payload: dict, request: Request, admin=Depends(require_admin)):
-    store.set_setting("security", payload)
+    cfg = dict(payload or {})
+    if "maxDevices" in cfg:
+        try:
+            n = int(cfg["maxDevices"])
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="登录设备数需为 1–10 的整数")
+        if n < 1 or n > 10:
+            raise HTTPException(status_code=400, detail="登录设备数需在 1–10 之间")
+        cfg["maxDevices"] = n
+        # 上限调小时立即按最近登录裁剪所有账户的超额会话
+        for u in store.list_users():
+            sess = active_sessions(u)
+            if len(sess) > n:
+                store.update_user(u["id"], {"sessions": sess[-n:]})
+    store.set_setting("security", cfg)
     audit(request, admin, "edit_security", "调整安全策略")
     return {"ok": True}
 
@@ -687,7 +834,7 @@ async def clear_audit(request: Request, admin=Depends(require_admin)):
 
 
 # ================= 需求 =================
-# ================= 收集箱（快速速记，存 settings.inbox_items，随备份/迁移一起保存） =================
+# ================= 灵感（存 settings.inbox_items，随备份一起保存） =================
 def _inbox_all():
     items = store.get_setting("inbox_items", [])
     return items if isinstance(items, list) else []
@@ -713,10 +860,8 @@ async def create_inbox(payload: dict, user=Depends(get_current_user)):
     text = str(payload.get("text", "")).strip()[:2000]
     if not text:
         raise HTTPException(status_code=400, detail="请输入速记内容")
-    tags = payload.get("tags", [])
-    if not isinstance(tags, list):
-        tags = []
-    tags = [str(t).strip()[:30] for t in tags if str(t).strip()][:10]
+    # 未显式传 tags 时自动从书写内容提取；传 [] 表示用户手动清空标签
+    tags = norm_tags(payload["tags"]) if "tags" in payload and payload["tags"] is not None else extract_tags(text)
     item = {"id": A.new_id(), "ownerId": user.get("id", ""),
             "text": text, "tags": tags, "createdAt": now_ms()}
     items = _inbox_all()
@@ -736,10 +881,12 @@ async def update_inbox(iid: str, payload: dict, user=Depends(get_current_user)):
     text = str(payload.get("text", target.get("text", ""))).strip()[:2000]
     if not text:
         raise HTTPException(status_code=400, detail="速记内容不能为空")
-    tags = payload.get("tags", target.get("tags", []))
-    if not isinstance(tags, list):
-        tags = []
-    tags = [str(t).strip()[:30] for t in tags if str(t).strip()][:10]
+    if "tags" in payload and payload["tags"] is not None:
+        tags = norm_tags(payload["tags"])
+    elif text != target.get("text", ""):
+        tags = extract_tags(text)
+    else:
+        tags = norm_tags(target.get("tags", []))
     target["text"] = text
     target["tags"] = tags
     target["updatedAt"] = now_ms()
@@ -822,11 +969,14 @@ async def req_to_task(rid: str, request: Request, user=Depends(get_current_user)
         raise HTTPException(status_code=404, detail="需求不存在")
     _require_owner(user, r.get("ownerId", ""), "需求")
     tid = A.new_id()
+    _title = (r.get("title", "").strip() or "由需求生成的任务")
+    _content = r.get("content", "")
     task = {
         "id": tid, "ownerId": r.get("ownerId", "") or user["id"],
         "parentId": "", "requirementId": rid,
-        "title": (r.get("title", "").strip() or "由需求生成的任务"),
-        "content": r.get("content", ""),
+        "title": _title,
+        "content": _content,
+        "tags": extract_tags(_title + " " + _content),
         "planStart": r.get("planStart", ""), "planEnd": r.get("planEnd", ""),
         "estHours": 0, "progress": 0, "status": "todo",
         "codeBefore": "", "codeAfter": "", "actualStart": "", "actualEnd": "",
@@ -875,6 +1025,30 @@ async def list_tasks(request: Request, user=Depends(get_current_user)):
     return store.list_tasks(owner if not all_data else None, all_data)
 
 
+def _check_task_parent(data, user, tid=None, old_parent_id=None):
+    """子任务挂靠校验：防环、父任务存在性与归属一致；新建或改挂时校验时间范围并同步需求归属。"""
+    parent_id = (data.get("parentId") or "").strip()
+    if not parent_id:
+        return
+    if tid and (parent_id == tid or parent_id in store.list_descendants(tid)):
+        raise HTTPException(status_code=400, detail="所属主任务不能是自身或其子任务")
+    parent = store.get_task(parent_id)
+    if not parent:
+        raise HTTPException(status_code=400, detail="所属主任务不存在")
+    p_owner = parent.get("ownerId", "")
+    if p_owner and p_owner != user["id"] and user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="无权挂靠他人主任务")
+    if tid is None or parent_id != (old_parent_id or ""):
+        data["requirementId"] = parent.get("requirementId") or ""
+        ps, pe = data.get("planStart") or "", data.get("planEnd") or ""
+        prs, pre = parent.get("planStart") or "", parent.get("planEnd") or ""
+        if prs and pre and ps and pe and (ps < prs or pe > pre):
+            raise HTTPException(
+                status_code=400,
+                detail="时间不匹配，无法挂靠：所属主任务「%s」时间为 %s ~ %s，请先将子任务时间调整到此范围内，再保存挂靠"
+                       % (parent.get("title", ""), prs, pre))
+
+
 @app.post("/api/tasks")
 async def create_task(t: Task, request: Request, user=Depends(get_current_user)):
     need_perm(user, "task", "create")
@@ -885,6 +1059,10 @@ async def create_task(t: Task, request: Request, user=Depends(get_current_user))
     if not data["createdAt"]:
         data["createdAt"] = now_ms()
     data["updatedAt"] = now_ms()
+    # 未传标签时从标题+内容自动提取；传 [] 表示用户清空标签（不显示）
+    data["tags"] = (extract_tags(data.get("title", "") + " " + data.get("content", ""))
+                    if data.get("tags") is None else norm_tags(data["tags"]))
+    _check_task_parent(data, user)
     _sync_task_status(data)
     store.save_task(data)
     _maybe_autocomplete_req(data.get("requirementId", ""))
@@ -905,6 +1083,10 @@ async def update_task(tid: str, t: Task, request: Request, user=Depends(get_curr
     data["createdAt"] = old.get("createdAt", now_ms())
     data["updatedAt"] = now_ms()
     data["history"] = merge_history(old.get("history"), data.get("history"))  # O1
+    data["tags"] = (norm_tags(old.get("tags", [])) if data.get("tags") is None
+                    else norm_tags(data["tags"]))
+    # 子任务挂靠校验：防环、父任务存在性与归属一致；仅改挂时校验时间范围，存量编辑不阻断
+    _check_task_parent(data, user, tid=tid, old_parent_id=old.get("parentId"))
     _sync_task_status(data)
     store.save_task(data)
     _maybe_autocomplete_req(data.get("requirementId", ""))
@@ -928,6 +1110,7 @@ async def start_task(tid: str, t: Task, request: Request, user=Depends(get_curre
     data["createdAt"] = old.get("createdAt", now_ms())
     data["updatedAt"] = now_ms()
     data["history"] = merge_history(old.get("history"), data.get("history"))  # O1
+    data["tags"] = norm_tags(old.get("tags", [])) if data.get("tags") is None else norm_tags(data["tags"])
     store.save_task(data)
     return data
 
@@ -947,6 +1130,7 @@ async def complete_task(tid: str, t: Task, request: Request, user=Depends(get_cu
     data["createdAt"] = old.get("createdAt", now_ms())
     data["updatedAt"] = now_ms()
     data["history"] = merge_history(old.get("history"), data.get("history"))  # O1
+    data["tags"] = norm_tags(old.get("tags", [])) if data.get("tags") is None else norm_tags(data["tags"])
     _sync_task_status(data)
     store.save_task(data)
     _maybe_autocomplete_req(data.get("requirementId", ""))
@@ -987,6 +1171,12 @@ async def delete_task(tid: str, request: Request, cascade: int = 1,
         raise HTTPException(status_code=404, detail="任务不存在")
     if old.get("ownerId") and old["ownerId"] != user["id"] and user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="无权修改他人数据")
+    # 非级联删除时，若存在未删除的子任务则阻断，避免留下父链断裂的孤儿子任务
+    if not cascade:
+        children = store.list_children(tid)
+        if children:
+            raise HTTPException(status_code=400,
+                                detail="该任务下存在 %d 个子任务，请确认使用级联删除或先处理子任务" % len(children))
     # 逻辑删除：可级联子任务（服务端递归），附件关联保留
     deleted_ids = store.delete_task(tid, cascade=bool(cascade))
     audit(request, user, "delete_task", "删除任务 %s（含 %d 项）" % (tid, len(deleted_ids)))
@@ -1144,52 +1334,7 @@ async def export_excel(request: Request, page: str = "home", ids: str = "", user
                     headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(fn)})
 
 
-# ================= 数据迁移（旧 JSON + Excel）=================
-@app.get("/api/migration/export-json")
-async def export_json(request: Request, admin=Depends(require_admin)):
-    """兼容旧版的 JSON 数据导出（供手动存档，非备份包）。"""
-    payload = MIG.collect_payload(store)
-    audit(request, admin, "export_json", "导出 JSON 数据")
-    import json as _json
-    fn = "TaskFlow_data_%s.json" % datetime.date.today().isoformat()
-    from urllib.parse import quote
-    return Response(content=_json.dumps(payload, ensure_ascii=False),
-                    media_type="application/json",
-                    headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(fn)})
-
-
-@app.post("/api/migration/preview")
-async def preview_import(request: Request, admin=Depends(require_admin),
-                         file: UploadFile = File(...)):
-    raw = await _read_upload(file)
-    import json as _json
-    try:
-        payload = _json.loads(raw.decode("utf-8"))
-        info = MIG.describe_payload(payload)
-    except Exception:
-        raise HTTPException(status_code=400, detail="JSON 解析失败，请选择有效的旧版数据文件")
-    return {"ok": True, **info}
-
-
-@app.post("/api/migration/import-json")
-async def import_json(request: Request, mode: str = Form("merge"),
-                      file: UploadFile = File(...), admin=Depends(require_admin)):
-    raw = await _read_upload(file)
-    import json as _json
-    try:
-        payload = _json.loads(raw.decode("utf-8"))
-    except Exception:
-        raise HTTPException(status_code=400, detail="JSON 解析失败")
-    overwrite = mode == "overwrite"
-    if overwrite:
-        store.clear_all()
-    cnt = MIG.apply_payload(store, payload, admin["id"], overwrite=overwrite)
-    audit(request, admin, "import_json", "%s导入 JSON：+%d 需求 / +%d 任务 / +%d 附件"
-          % ("覆盖" if mode == "overwrite" else "合并",
-             cnt["requirements"], cnt["tasks"], cnt["files"]))
-    return {"ok": True, "count": cnt}
-
-
+# ================= Excel 导入为需求（保留）=================
 @app.post("/api/migration/import-excel")
 async def import_excel(request: Request, file: UploadFile = File(...),
                        admin=Depends(require_admin)):
@@ -1552,9 +1697,9 @@ def main():
     args = parser.parse_args()
 
     def _abs(p):
-        """打包运行时把相对路径锚定到程序根目录（与二进制同目录的 data/），
-        源码运行保持原样（相对当前工作目录），避免改变既有行为。"""
-        if p and getattr(sys, "frozen", False) and not os.path.isabs(p):
+        """把相对路径统一锚定到程序根目录：源码运行为项目根，打包运行为二进制所在目录。
+        避免不同启动方式（如 PyCharm 默认工作目录为 app/）导致 data/ 漂移到 app/ 下。"""
+        if p and not os.path.isabs(p):
             return os.path.join(APP_ROOT, p)
         return p
 
@@ -1571,7 +1716,7 @@ def main():
         cfg.backup_dir = _abs(args.backups)
     if args.certs:
         cfg.cert_dir = _abs(args.certs)
-    # 配置里的相对路径在打包运行时同样锚定到 APP_ROOT
+    # 配置里的相对路径统一锚定到 APP_ROOT
     cfg.db_path = _abs(cfg.db_path)
     cfg.upload_dir = _abs(cfg.upload_dir)
     cfg.backup_dir = _abs(cfg.backup_dir)

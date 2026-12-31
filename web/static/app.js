@@ -27,6 +27,91 @@ function fmtFull(ts) {
 }
 function fmtSize(n) { n = n || 0; return n > 1048576 ? (n/1048576).toFixed(1)+'MB' : (n/1024).toFixed(1)+'KB'; }
 
+/* ================= 标签（纯文字、无 # 号、最多 5 个、自动提取可编辑） ================= */
+const TAG_STOP = new Set(['我们','你们','他们','这个','那个','可以','需要','应该','已经','进行','是否','如何','什么','一下','一些','以及','或者','因为','所以','如果','但是','然后','关于','没有','不是','就是','这里','那里','现在','今天','明天','昨天','大家','一起','一个','两个','三个','问题','事项','内容','标题','描述','详细','具体','直接','使用','通过','按照','根据','对于','并且','同时','还有','主要','相关','每个','所有','部分','第一','第二']);
+const TAG_HINT = ['移动端','安全策略','布局修复','版本发布','清单','讨论','标签','权限','登录','设备','备份','恢复','导出','导入','模板','日期','首页','看板','热力图','时间线','需求','任务','灵感','文档','说明','测试','设计','发布','上线','部署','服务器','证书','日志','字体','颜色','外观','主题','深色','浅色','开关','按钮','弹窗','菜单','导航','搜索','筛选','统计','报表','审计','成员','账户','密码','注册','通知','反馈','异常','报错','修复','优化','调整','更新','同步','清理','缓存','数据','附件','文件','图片','表格','Excel','JSON','API','AI','HTTPS','systemd','SELinux','Docker','GitHub','Linux'];
+function normTagsClient(tags){
+  const out=[], seen=new Set();
+  (Array.isArray(tags)?tags:[]).forEach(t=>{
+    const s=String(t||'').trim().replace(/^#+/,'').trim().slice(0,30);
+    if(s && !seen.has(s)){ seen.add(s); out.push(s); }
+    if(out.length>=5) return false;
+  });
+  return out.slice(0,5);
+}
+function autoExtractTags(text, limit=5){
+  const s=String(text||'').replace(/#/g,' '), low=s.toLowerCase(), found=[];
+  for(const kw of TAG_HINT){
+    if(low.includes(kw.toLowerCase()) && !found.includes(kw)){ found.push(kw); if(found.length>=limit) return normTagsClient(found); }
+  }
+  for(const w of (s.match(/[A-Za-z][A-Za-z0-9_-]{1,20}/g)||[])){
+    if(!found.some(x=>x.toLowerCase()===w.toLowerCase())){ found.push(w); if(found.length>=limit) return normTagsClient(found); }
+  }
+  if(found.length<limit){
+    const grams={};
+    for(const ch of (s.match(/[\u4e00-\u9fa5]{2,}/g)||[])){
+      for(const n of [3,2]) for(let i=0;i<=ch.length-n;i++){
+        const g=ch.slice(i,i+n);
+        if(TAG_STOP.has(g) || found.some(f=>g.includes(f)||f.includes(g))) continue;
+        grams[g]=(grams[g]||0)+1;
+      }
+    }
+    Object.keys(grams).sort((a,b)=>grams[b]-grams[a]||b.length-a.length).slice(0,limit-found.length).forEach(g=>found.push(g));
+  }
+  return normTagsClient(found.slice(0,limit));
+}
+// 纯文字标签展示：自动提取=蓝色，手动添加=紫色；空则不渲染任何标签行
+function tagChipsHtml(tags, autoSet=null){
+  const list=normTagsClient(tags||[]);
+  const auto=new Set(autoSet||[]);
+  return list.length ? `<div class="item-tags">${list.map(t=>`<span class="tag ${auto.has(t)?'blue':'purple'}">${esc(t)}</span>`).join('')}</div>` : '';
+}
+// 任务自动标签来自“标题 + 内容”，灵感来自书写内容；与编辑器的蓝/紫规则保持一致
+function taskTagChips(t){ return tagChipsHtml(t.tags, autoExtractTags((t.title||'')+' '+(t.content||''))); }
+function inboxTagChips(it){ return tagChipsHtml(it.tags, autoExtractTags(it.text)); }
+const tagEditors = {};
+function tagEditorHtml(id, tags, autoSet, sources){
+  const auto=new Set(autoSet||[]);
+  tagEditors[id]={ tags:normTagsClient(tags||[]), auto:sources?auto:new Set(autoSet||[]), touched:!!sources===false, sources:sources||[] };
+  return `<div class="tag-editor" id="${id}"></div>`;
+}
+function renderTagEditor(id){
+  const ed=tagEditors[id], box=document.getElementById(id); if(!ed||!box) return;
+  const chips=ed.tags.map(t=>`<span class="tg-chip ${ed.auto.has(t)?'auto':'custom'}">${esc(t)}<b onclick="tagEditorRemove('${id}','${esc(t).replace(/'/g,"\\'")}')" title="移除">×</b></span>`).join('');
+  box.innerHTML=`<div class="tg-chips">${chips}<input class="tg-input" id="${id}_in" placeholder="输入标签名后回车添加（最多 5 个）" onkeydown="if(event.key==='Enter'){event.preventDefault();tagEditorAdd('${id}')}"></div>
+    <div class="tg-bar"><span>已选 ${ed.tags.length} / 5 · <span style="color:var(--brand)">蓝色=自动提取</span>，<span style="color:var(--purple)">紫色=手动</span></span>
+    <span><a onclick="tagEditorReextract('${id}')">↻ 重新提取</a> · <a onclick="tagEditorClear('${id}')">清空</a></span></div>`;
+}
+function tagEditorAdd(id){
+  const ed=tagEditors[id], inp=document.getElementById(id+'_in'); if(!ed||!inp) return;
+  const s=inp.value.trim().replace(/^#+/,'').trim().slice(0,30); if(!s) return;
+  if(ed.tags.length>=5) return toast('最多 5 个标签','err');
+  if(ed.tags.includes(s)) return toast('标签已存在','err');
+  ed.tags.push(s); ed.auto.delete(s); ed.touched=true; inp.value=''; renderTagEditor(id);
+  const next=document.getElementById(id+'_in'); if(next) next.focus();
+}
+function tagEditorRemove(id,t){
+  const ed=tagEditors[id]; if(!ed) return;
+  ed.tags=ed.tags.filter(x=>x!==t); ed.auto.delete(t); ed.touched=true; renderTagEditor(id);
+}
+function tagEditorClear(id){
+  const ed=tagEditors[id]; if(!ed) return;
+  ed.tags=[]; ed.auto.clear(); ed.touched=true; renderTagEditor(id);
+}
+function tagEditorReextract(id){
+  const ed=tagEditors[id]; if(!ed) return;
+  const text=(ed.sources||[]).map(s=>document.getElementById(s)?.value||'').join(' ');
+  const tags=autoExtractTags(text);
+  ed.tags=tags; ed.auto=new Set(tags); ed.touched=false; renderTagEditor(id);
+}
+function tagEditorAuto(id){
+  const ed=tagEditors[id]; if(!ed||ed.touched||!(ed.sources||[]).length) return;
+  const text=ed.sources.map(s=>document.getElementById(s)?.value||'').join(' ');
+  const tags=autoExtractTags(text);
+  ed.tags=tags; ed.auto=new Set(tags); renderTagEditor(id);
+}
+function collectTagEditor(id){ return normTagsClient((tagEditors[id]||{}).tags||[]); }
+
 /* ================= Toast ================= */
 let toastTimer = null;
 function toast(msg, type) {
@@ -216,7 +301,7 @@ const NAV = [
   { key: 'home',  icon: '🏠', label: '首页' },
   { key: 'req',   icon: '📋', label: '需求管理' },
   { key: 'task',  icon: '☑️', label: '任务管理' },
-  { key: 'inbox', icon: '📥', label: '收集箱', inbox: true },
+  { key: 'inbox', icon: '💡', label: '灵感', inbox: true },
   { key: 'ai',    icon: AI_ICON, label: 'AI 助手', ai: true },
   { key: 'setting', icon: '⚙️', label: '设置' },
 ];
@@ -229,7 +314,7 @@ function renderNav() {
     return `<button class="nav-item ${active?'active':''}" onclick="navClick('${n.key}')">
       <span class="ic">${n.icon}</span><span class="txt">${n.label}</span></button>`;
   }).join('');
-  // 移动竖列高亮 + AI / 收集箱入口权限控制（与侧栏一致）
+  // 移动左侧图标栏高亮 + AI / 灵感入口权限控制（与侧栏一致）
   const railAi = $('#railAi');
   if (railAi) railAi.hidden = !can('ai','view');
   const railInbox = $('#railInbox');
@@ -316,11 +401,22 @@ function removeAtt(id){ const i=modalAttachments.findIndex(a=>a.id===id); if(i<0
   const a=modalAttachments[i]; if(a && a._objUrl){ try{URL.revokeObjectURL(a._objUrl);}catch(e){} }
   modalAttachments.splice(i,1); renderAttList(); }
 function isImageAtt(a){ const ext=(a?.name||'').split('.').pop().toLowerCase(); return /^(png|jpe?g|gif|webp|bmp|svg)$/.test(ext) || (a?.type||'').startsWith('image/'); }
+// 附件显示名：主文件名过长时截为「部分名称 + … + 扩展名」，按视觉宽度计算避免中文撑破页面；完整名放 title
+function shortAttName(name, maxUnits=28){
+  const s=String(name||'未命名');
+  const dot=s.lastIndexOf('.');
+  const ext=dot>0 && dot<s.length-1 ? s.slice(dot) : '';   // 含点扩展名，如 .pdf
+  const base=ext ? s.slice(0,dot) : s;
+  const unit=ch=>/[\u2e80-\uffff]/.test(ch)?2:1;           // 中文/全角按 2 个单位
+  let w=0, cut=0;
+  for(const ch of base){ const c=unit(ch); if(w+c>maxUnits) break; w+=c; cut+=ch.length; }
+  return cut>=base.length ? s : base.slice(0,cut)+'…'+ext;
+}
 function attThumbUrl(a){ if(!a)return ''; if(a.blob){ if(!a._objUrl) a._objUrl=URL.createObjectURL(a.blob); return a._objUrl; } return `/api/files/${a.id}`; }
 function renderAttList(){ const el=document.getElementById('attList'); if(!el)return;
   el.innerHTML = modalAttachments.length ? modalAttachments.map(a=>{
     const img=isImageAtt(a); const thumb=img?`<img class="att-thumb" src="${attThumbUrl(a)}" onclick="previewImageAtt('${a.id}')" title="点击预览">`:'';
-    return `<div class="att">${thumb}<a onclick="downloadAtt('${a.id}')">${esc(a.name)}</a><span class="muted">${fmtSize(a.size)}</span><button type="button" class="del" onclick="removeAtt('${a.id}')">×</button></div>`;
+    return `<div class="att">${thumb}<a onclick="downloadAtt('${a.id}')" title="${esc(a.name)}">${esc(shortAttName(a.name))}</a><span class="muted">${fmtSize(a.size)}</span><button type="button" class="del" onclick="removeAtt('${a.id}')">×</button></div>`;
   }).join('') : '<small class="muted">暂无附件（可上传图片，支持预览）</small>'; }
 function previewImageAtt(id){
   const a=modalAttachments.find(x=>x.id===id); if(!a)return;
@@ -332,11 +428,11 @@ async function uploadNewFiles(){ const nf=modalAttachments.filter(a=>a.blob); if
   const fd=new FormData(); nf.forEach(a=>fd.append('files',a.blob,a.name)); return await apiForm('/api/files',fd); }
 async function persistAttachments(){ const up=await uploadNewFiles(); let i=0; return modalAttachments.map(a=>a.blob?up[i++]:{id:a.id,name:a.name,size:a.size,type:a.type}); }
 function attsHtml(list){ if(!list||!list.length)return'';
-  const files=list.filter(a=>!isImageAtt(a)).map(a=>`<a onclick="downloadFile('/api/files/${a.id}')">${esc(a.name)}</a>`);
+  const files=list.filter(a=>!isImageAtt(a)).map(a=>`<a onclick="downloadFile('/api/files/${a.id}')" title="${esc(a.name)}">${esc(shortAttName(a.name))}</a>`);
   const imgs=list.filter(a=>isImageAtt(a));
   let html='<div class="atts"><div class="atts-title">附件</div>';
   // 图片缩略图加载失败时降级为文件名链接，避免误以为“附件不见了”
-  if(imgs.length) html+=`<div class="att-imgs">${imgs.map(a=>`<span class="att-img-item" title="${esc(a.name)}"><img class="att-thumb" src="/api/files/${esc(a.id)}" data-fid="${esc(a.id)}" data-name="${esc(a.name)}" alt="${esc(a.name)}" onerror="attImgFail(this)" onclick="previewSavedImage(this)"><a class="att-img-fallback" style="display:none;cursor:pointer;color:var(--brand)" data-fid="${esc(a.id)}" data-name="${esc(a.name)}" onclick="previewSavedImage(this)">🖼 ${esc(a.name)}</a></span>`).join('')}</div>`;
+  if(imgs.length) html+=`<div class="att-imgs">${imgs.map(a=>`<span class="att-img-item" title="${esc(a.name)}"><img class="att-thumb" src="/api/files/${esc(a.id)}" data-fid="${esc(a.id)}" data-name="${esc(a.name)}" alt="${esc(a.name)}" onerror="attImgFail(this)" onclick="previewSavedImage(this)"><a class="att-img-fallback" style="display:none;cursor:pointer;color:var(--brand)" data-fid="${esc(a.id)}" data-name="${esc(a.name)}" title="${esc(a.name)}" onclick="previewSavedImage(this)">🖼 ${esc(shortAttName(a.name,20))}</a></span>`).join('')}</div>`;
   if(files.length) html+=`📎 ${files.join('、')}`;
   return html+'</div>'; }
 // 安全修复：用户可控的名称只放 data-* 属性（HTML 解码后仍是纯文本），绝不再拼进 onclick 的 JS 字符串
@@ -622,9 +718,11 @@ function tableHtml(page, opts){
   return bar + `<div class="table-wrap"><table class="${tblCls}"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 function filteredTableHtml(page){ return tableHtml(page); }
+// 列表排序：按最后保存时间倒序（新建时等于创建时间），最新创建或编辑保存的排在最上
+function byLatestSave(a,b){ return (b.updatedAt||b.createdAt||0)-(a.updatedAt||a.createdAt||0); }
 
 /* ================= 通用页头（含导出 Excel）================= */
-function pageHead(title, extra, exportKey, tablePage) {
+function pageHead(title, extra, exportKey, tablePage, desc) {
   let btns = extra || '';
   if (tablePage) btns += viewSwitch(tablePage);
   if (exportKey && can(exportKey, 'export')) {
@@ -636,7 +734,7 @@ function pageHead(title, extra, exportKey, tablePage) {
     allBtn = `<label class="ghost2 sm" style="display:flex;align-items:center;gap:6px;cursor:pointer">
       <input type="checkbox" ${state.allData?'checked':''} onchange="toggleAll(this.checked)"> 查看全部数据</label>`;
   }
-  return `<div class="page-head"><h2>${title}</h2><div class="tools">${allBtn}${btns}</div></div>`;
+  return `<div class="page-head"><div class="ph-left"><button class="mob-menu" onclick="toggleSidebar()" title="打开菜单" aria-label="打开菜单">☰</button><h2>${title}</h2>${desc?`<p class="ph-desc">${desc}</p>`:''}</div><div class="tools">${allBtn}${btns}</div></div>`;
 }
 function toggleAll(v){ state.allData=v; loadData().then(()=>{
   if (state.viewMode[state.view]==='table' && state.tableCache[state.view]) return loadTable(state.view);
@@ -861,41 +959,41 @@ function renderHome() {
   else{ const tg=[]; if(overdue.length)tg.push(`<span class="tag danger">逾期 ${overdue.length} 项</span>`);
     if(todayDue.length)tg.push(`<span class="tag warn">今日到期 ${todayDue.length} 项</span>`);
     banner=`<div class="banner ${overdue.length?'danger':''}">📋 当前有 <b>${pending.length}</b> 项待办任务 ${tg.join(' ')}</div>`; }
-  const sideList=sorted.map(t=>`<div class="item" onclick="selectTask('${t.id}')"><div class="it">${esc(t.title)} ${statusTag(t)} ${isOverdue(t)?'<span class="tag danger">逾期</span>':''}</div><div class="im">计划结束：${fmtD(t.planEnd)} · 进度 ${t.progress||0}%</div></div>`).join('')||'<div class="empty">暂无待办</div>';
+  const sideList=sorted.map(t=>`<div class="item" onclick="selectTask('${t.id}')"><div class="it">${esc(t.title)} ${statusTag(t)} ${isOverdue(t)?'<span class="tag danger">逾期</span>':''}</div><div class="im">计划结束：${fmtD(t.planEnd)} · 进度 ${t.progress||0}%</div>${taskTagChips(t)}</div>`).join('')||'<div class="empty">暂无待办</div>';
   // 待办提示横幅只放在「待办清单」板块上方（左栏内，不横跨右侧时间线）；右侧为时间线（PC 与移动端同源同内容）
   $('#view').innerHTML = pageHead('首页') + `
     <div class="layout"><div class="side">${banner}<div class="side-head"><b>待办清单</b>${sideToggleBtn()}<span class="tag ${pending.length?'blue':'gray'}">${pending.length} 项</span></div>${sideList}</div>
     <div class="content">${timelineHtml()}</div></div>`;
 }
 
-/* ================= 收集箱（快速速记） ================= */
+/* ================= 灵感 ================= */
+const INBOX_DESC = '记录想法与待讨论事项，标签自动从书写内容提取，可一键转为任务';
 async function loadInbox(){
   try{ state.inbox = await apiGet('/api/inbox'); state.inboxLoaded = true; }
   catch(e){ toast(e.message,'err'); }
 }
-function inboxParseTags(text){
-  const tags=[], seen=new Set();
-  (String(text||'').match(/#([^\s#，。]+)/g)||[]).forEach(m=>{
-    const t=m.slice(1).trim(); if(t && !seen.has(t)){ seen.add(t); tags.push(t); }
-  });
-  return tags.slice(0,10);
-}
 function inboxAdd(){
   const inp=document.getElementById('inboxText'); if(!inp) return;
   const text=inp.value.trim(); if(!text) return toast('先写点什么吧','err');
-  apiSend('POST','/api/inbox',{text,tags:inboxParseTags(text)})
-    .then(()=>{ inp.value=''; return loadInbox(); }).then(render).then(()=>toast('已记入收集箱','ok'))
+  const tags=collectTagEditor('inboxTagEd');
+  apiSend('POST','/api/inbox',{text,tags})
+    .then(()=>{ inp.value=''; tagEditorClear('inboxTagEd'); tagEditors['inboxTagEd'].touched=false; return loadInbox(); })
+    .then(render).then(()=>toast('已记入灵感','ok'))
     .catch(e=>toast(e.message,'err'));
 }
 function inboxEdit(iid){
   const it=state.inbox.find(x=>x.id===iid); if(!it) return;
-  showModal('编辑速记',`<label>内容<textarea id="inboxEditText" rows="4">${esc(it.text)}</textarea></label>
-    <div class="hint">用 #标签 分类，例如 #学习 #工作</div>`,async()=>{
+  const auto=autoExtractTags(it.text);
+  showModal('编辑灵感',`<label>内容<textarea id="inboxEditText" rows="4" oninput="tagEditorAuto('inboxEditTagEd')">${esc(it.text)}</textarea></label>
+    <label>标签（自动从内容提取，可增删改，最多 5 个）</label>
+    ${tagEditorHtml('inboxEditTagEd', it.tags||auto, auto, ['inboxEditText'])}
+    <div class="hint">标签为纯文字，不带 # 号；清空后不显示标签</div>`,async()=>{
     const text=document.getElementById('inboxEditText').value.trim();
     if(!text) return toast('内容不能为空','err');
-    await apiSend('PUT','/api/inbox/'+iid,{text,tags:inboxParseTags(text)});
+    await apiSend('PUT','/api/inbox/'+iid,{text,tags:collectTagEditor('inboxEditTagEd')});
     closeModal(); await loadInbox(); render(); toast('已保存','ok');
   });
+  renderTagEditor('inboxEditTagEd');
 }
 async function inboxDelete(iid, silent){
   try{
@@ -905,42 +1003,57 @@ async function inboxDelete(iid, silent){
     if(!silent) toast('已删除','ok');
   }catch(e){ toast(e.message,'err'); }
 }
-// 转成需求/任务：带入标题与内容，保存成功后自动移除该条速记
+function inboxExpand(el){
+  const short=el.dataset.short, full=el.dataset.full, open=el.dataset.open==='1';
+  el.innerHTML=(open ? short+' <a class="lnk" onclick="inboxExpand(this)">展开全文</a>'
+                     : full+' <a class="lnk" onclick="inboxExpand(this)">收起</a>');
+  el.dataset.open=open?'0':'1';
+}
+// 转成需求/任务：带入标题、内容与标签，保存成功后自动移除该条记录
 function inboxConvert(iid, kind){
   const it=state.inbox.find(x=>x.id===iid); if(!it) return;
-  const title=it.text.replace(/#([^\s#，。]+)/g,'').trim().slice(0,60) || '未命名';
-  const preset={title, content:it.text};
+  const title=String(it.text||'').replace(/#([^\s#，。]+)/g,'').trim().slice(0,60) || '未命名';
+  const tags=normTagsClient(it.tags&&it.tags.length?it.tags:autoExtractTags(it.text));
+  const preset={title, content:it.text, tags};
   const onSaved=()=>inboxDelete(iid, true);
   if(kind==='req') openReqForm(null, preset, onSaved);
   else openTaskForm(null, null, '', preset, onSaved);
 }
 function renderInbox(){
   if(!state.inboxLoaded){
-    $('#view').innerHTML=pageHead('收集箱','')+'<div class="empty">加载中…</div>';
+    $('#view').innerHTML=pageHead('💡 灵感','',null,null,INBOX_DESC)+'<div class="empty">加载中…</div>';
     loadInbox().then(render); return;
   }
   const items=state.inbox;
   const pCreate=can('inbox','create'), pEdit=can('inbox','edit'), pDel=can('inbox','delete');
   const pToReq=can('req','create'), pToTask=can('task','create');
-  const tagHtml=t=>`<span class="tag purple">#${esc(t)}</span>`;
-  const list=items.map(it=>`<div class="inbox-item">
-      <div class="inbox-main"><div class="inbox-txt">${esc(it.text)}</div>
-        <div class="inbox-meta"><span class="faint">${fmtDT(it.createdAt)}</span>${(it.tags||[]).map(tagHtml).join('')}</div></div>
+  const list=items.map(it=>{
+    const raw=String(it.text||''), txt=esc(raw), long=raw.length>140;
+    const short=esc(raw.slice(0,140)+'…');
+    const body=long?`<div class="inbox-txt" data-open="0" data-short="${short}" data-full="${txt}">${short} <a class="lnk" onclick="inboxExpand(this)">展开全文</a></div>`
+      :`<div class="inbox-txt">${txt}</div>`;
+    return `<div class="inbox-item">
+      <div class="inbox-main">${body}
+        <div class="inbox-meta"><span class="faint">${fmtDT(it.createdAt)}</span>${inboxTagChips(it)}</div></div>
       <div class="inbox-acts">
+        ${pToTask?`<button class="primary sm" onclick="inboxConvert('${it.id}','task')">＋ 转为任务</button>`:''}
         ${pToReq?`<button class="ghost2 sm" onclick="inboxConvert('${it.id}','req')">转需求</button>`:''}
-        ${pToTask?`<button class="ghost2 sm" onclick="inboxConvert('${it.id}','task')">转任务</button>`:''}
-        ${pEdit?`<button class="ghost2 sm" onclick="inboxEdit('${it.id}')">编辑</button>`:''}
+        ${pEdit?`<button class="ghost2 sm" onclick="inboxEdit('${it.id}')">编辑标签</button>`:''}
         ${pDel?`<button class="ghost2 sm danger" onclick="inboxDelete('${it.id}')">删除</button>`:''}
-      </div></div>`).join('') || '<div class="empty">收集箱空空的，想到什么就随手记一笔吧 ✨</div>';
-  const inputHtml=pCreate?`<div class="inbox-input"><textarea id="inboxText" rows="2" placeholder="随手记一句：想做的事、冒出的点子、待查的资料…（Enter 保存，Shift+Enter 换行）" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();inboxAdd()}"></textarea>
-      <div class="inbox-bar"><span class="mini faint">支持 #标签，例如 #学习 #工作</span><button class="primary sm" onclick="inboxAdd()">＋ 记一笔</button></div></div>`:'';
-  $('#view').innerHTML=pageHead('收集箱','',null) + inputHtml +
-    `<div class="panel"><h3>待整理 <span class="tag ${items.length?'blue':'gray'}">${items.length} 条</span></h3>${list}</div>`;
+      </div></div>`;
+  }).join('') || '<div class="empty">还没有灵感，想到什么就随手记一笔吧 ✨</div>';
+  const inputHtml=pCreate?`<div class="inbox-input"><textarea id="inboxText" rows="2" placeholder="写下一条灵感或讨论…（Enter 保存，Shift+Enter 换行）"
+      oninput="tagEditorAuto('inboxTagEd')" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();inboxAdd()}"></textarea>
+      ${tagEditorHtml('inboxTagEd', [], [], ['inboxText'])}
+      <div class="inbox-bar"><span class="mini faint">标签自动从内容提取，可点标签修改或删除（最多 5 个）</span><button class="primary sm" onclick="inboxAdd()">＋ 记一笔</button></div></div>`:'';
+  $('#view').innerHTML=pageHead('💡 灵感','',null,null,INBOX_DESC) + inputHtml +
+    `<div class="panel"><h3>全部记录 <span class="tag ${items.length?'blue':'gray'}">${items.length} 条</span></h3>${list}</div>`;
+  renderTagEditor('inboxTagEd');
 }
 
 /* ================= 需求管理 ================= */
 function renderReq() {
-  const list=filteredReqs().sort((a,b)=>b.createdAt-a.createdAt);
+  const list=filteredReqs().sort(byLatestSave);
   if(!list.find(r=>r.id===state.selectedReq)) state.selectedReq=list[0]?.id||null;
   const r=list.find(x=>x.id===state.selectedReq);
   const side=list.map((x,i)=>`<div class="item ${x.id===state.selectedReq?'active':''}" onclick="selectReq('${x.id}')" title="点击查看需求详情"><div class="it">${i+1}. ${esc(x.title)}</div><div class="im">计划：${fmtD(x.planStart)} ~ ${fmtD(x.planEnd)} · ${esc(x.status||'待办')} · ${state.tasks.filter(t=>t.requirementId===x.id).length} 个任务</div></div>`).join('')||'<div class="empty">暂无需求</div>';
@@ -1072,6 +1185,7 @@ function kanbanHtml() {
         ondragstart="kanbanDrag(event,'${t.id}')" onclick="selectTask('${t.id}')">
         <div class="kc-title">${esc(t.title)} ${ov?'<span class="tag danger">逾期</span>':''}</div>
         <div class="kc-meta">${priTag}<span class="tag gray">${fmtD(t.planEnd)}</span>${t.estHours?`<span class="tag gray">${t.estHours}h</span>`:''}</div>
+        ${taskTagChips(t)}
         <div class="bar-mini"><i style="width:${Math.min(100,+t.progress||0)}%"></i></div>
         <div class="kc-foot"><span class="mini faint">进度 ${t.progress||0}%</span><span>${nextBtn}</span></div>
       </div>`;
@@ -1110,10 +1224,10 @@ async function kanbanMove(id, status){
 }
 function renderTask(){
   const pool=filteredTasks();
-  const mains=pool.filter(t=>!t.parentId).sort((a,b)=>a.createdAt-b.createdAt);
-  const flat=[]; mains.forEach((t,i)=>{flat.push({t,no:String(i+1),sub:false}); pool.filter(s=>s.parentId===t.id).sort((a,b)=>a.createdAt-b.createdAt).forEach((s,j)=>flat.push({t:s,no:`${i+1}.${j+1}`,sub:true}));});
+  const mains=pool.filter(t=>!t.parentId).sort(byLatestSave);
+  const flat=[]; mains.forEach((t,i)=>{flat.push({t,no:String(i+1),sub:false}); pool.filter(s=>s.parentId===t.id).sort(byLatestSave).forEach((s,j)=>flat.push({t:s,no:`${i+1}.${j+1}`,sub:true}));});
   if(!flat.find(x=>x.t.id===state.selectedTask)) state.selectedTask=flat[0]?.t.id||null;
-  const side=flat.map(x=>{const t=x.t; return `<div class="item ${x.sub?'sub':''} ${t.id===state.selectedTask?'active':''}" onclick="selectTask('${t.id}')" title="点击查看任务详情"><div class="it">${x.no}. ${esc(t.title)} ${statusTag(t)} ${isOverdue(t)?'<span class="tag danger">逾期</span>':''}</div><div class="im">${fmtD(t.planStart)} ~ ${fmtD(t.planEnd)} · 进度 ${t.progress||0}%</div></div>`;}).join('')||'<div class="empty">暂无任务</div>';
+  const side=flat.map(x=>{const t=x.t; return `<div class="item ${x.sub?'sub':''} ${t.id===state.selectedTask?'active':''}" onclick="selectTask('${t.id}')" title="点击查看任务详情"><div class="it">${x.no}. ${esc(t.title)} ${statusTag(t)} ${isOverdue(t)?'<span class="tag danger">逾期</span>':''}</div><div class="im">${fmtD(t.planStart)} ~ ${fmtD(t.planEnd)} · 进度 ${t.progress||0}%</div>${taskTagChips(t)}</div>`;}).join('')||'<div class="empty">暂无任务</div>';
   const sel=flat.find(x=>x.t.id===state.selectedTask)?.t;
   const detail=sel?taskDetailHtml(sel):'<div class="detail"><div class="empty">请选择或新建任务</div></div>';
   const newBtn=can('task','create')?`<button class="primary sm" onclick="openTaskForm()">+ 新建</button>`:'';
@@ -1152,6 +1266,7 @@ function taskDetailHtml(t){
   }
   return `<div class="detail">
     <h3>${esc(t.title)} ${statusTag(t)} ${ov?'<span class="tag danger">逾期</span>':''}</h3>
+    ${taskTagChips(t)}
     <div class="meta">${parent?`<span>所属主任务：<b>${esc(parent.title)}</b></span>`:''}
       <span>需求：<b>${req?esc(req.title):'未关联'}</b>${req?' '+reqStatusTag(req.status||'待办'):''}</span>
       <span>计划：<b>${fmtD(t.planStart)} ~ ${fmtD(t.planEnd)}</b></span>
@@ -1210,6 +1325,33 @@ function onTaskReqChange(){
   onTaskPlanChange();
   syncDatePickers();
 }
+// 子任务日期选择随所属主任务时间段限制（新建与编辑通用）；不自动改动已填日期
+function applySubDateRange(){
+  const hint=document.getElementById('tParentDateHint');
+  const ps=document.getElementById('tPlanStart'), pe=document.getElementById('tPlanEnd');
+  if(!hint||!ps||!pe) return;
+  const sel=document.getElementById('tParent');
+  const p=state.tasks.find(x=>x.id===(sel?sel.value:hint.dataset.parent));
+  if(!p || !p.planStart || !p.planEnd){
+    ps.removeAttribute('min'); ps.removeAttribute('max');
+    pe.removeAttribute('min'); pe.removeAttribute('max');
+    hint.style.display='none'; hint.textContent='';
+    return;
+  }
+  ps.min=p.planStart; ps.max=p.planEnd;
+  pe.min=p.planStart; pe.max=p.planEnd;
+  let html=`所属主任务「${esc(p.title)}」时间为 <b>${fmtD(p.planStart)} ~ ${fmtD(p.planEnd)}</b>；子任务时间须在此范围内才能保存。`;
+  if(ps.value && pe.value && (ps.value<p.planStart || pe.value>p.planEnd))
+    html+=` <span style="color:var(--danger,#dc2626)">当前时间已超出范围，请调整后再保存</span>`;
+  hint.style.display='block'; hint.innerHTML=html;
+}
+// 编辑子任务切换所属主任务时：同步所属主任务与时间范围限制，不自动改动子任务日期
+function onTaskParentChange(){
+  const sel=document.getElementById('tParent'), hint=document.getElementById('tParentDateHint');
+  if(!sel||!hint) return;
+  hint.dataset.parent=sel.value;
+  applySubDateRange();
+}
 // 计划天数（含首尾）：硬上限 天数 × 24h；超过 天数 × 8h 仅提示注意休息
 function planDays(){
   const ps=document.getElementById('tPlanStart'), pe=document.getElementById('tPlanEnd');
@@ -1229,6 +1371,7 @@ function onTaskPlanChange(){
   const hint=document.getElementById('tEstHint'); if(!hint) return;
   hint.dataset.base = estHintBase();
   checkEstHours();
+  if(document.getElementById('tParentDateHint')) applySubDateRange();
 }
 function checkEstHours(){
   const el=document.getElementById('tEst'); if(!el) return;
@@ -1248,11 +1391,17 @@ function openTaskForm(id,parentId,preReqId,preset,onSaved){
   modalAttachments=(t?.attachments||[]).map(a=>({...a}));
   // 需求下拉：列出所有需求（含已完成），并显示状态
   const reqOpts='<option value="">无</option>'+state.requirements.map(r=>`<option value="${r.id}" ${(t?t.requirementId:preReqId)===r.id?'selected':''}>${esc(r.title)} [${esc(reqStatusName(r.status||'待办'))}]（${fmtD(r.planStart)} ~ ${fmtD(r.planEnd)}）</option>`).join('');
+  // 所属主任务下拉（仅编辑子任务时显示）：与上方需求下拉同格式，列出全部主任务（含已完成），因子任务必须挂靠故不含“无”
+  const parentOpts=state.tasks.filter(x=>!x.parentId && x.id!==t?.id).map(m=>`<option value="${m.id}" ${(t?t.parentId:parent?.id)===m.id?'selected':''}>${esc(m.title)} [${esc(taskStatusName(m.status||'todo'))}]（${fmtD(m.planStart)} ~ ${fmtD(m.planEnd)}）</option>`).join('');
   const aiBtns=can('ai','view')?`<div class="ai-inline-bar"><button type="button" class="ghost2 sm" onclick="aiPolishField('tContent','tContent')">✍️ AI 润色内容</button></div>`:'';
-  const body=`${isSub?`<div class="hint">所属主任务：${esc(parent.title)}</div>`:''}
-    <label>任务标题 *<input type="text" id="tTitle" value="${esc(init.title||'')}" placeholder="请输入任务标题"></label>
-    <label>任务内容<textarea id="tContent" rows="3" placeholder="任务详细描述">${esc(init.content||'')}</textarea></label>
+  const autoTags=autoExtractTags((init.title||'')+' '+(init.content||''));
+  const initTags=init.tags!==undefined?init.tags:autoTags;
+  const body=`${isSub?(t?`<label>所属主任务<select id="tParent" onchange="onTaskParentChange()">${parentOpts}</select></label>`:`<div class="hint">所属主任务：${esc(parent.title)}</div>`):''}${isSub?`<div class="hint" id="tParentDateHint" data-parent="${esc(parent.id)}" style="display:none"></div>`:''}
+    <label>任务标题 *<input type="text" id="tTitle" value="${esc(init.title||'')}" placeholder="请输入任务标题" oninput="tagEditorAuto('taskTagEd')"></label>
+    <label>任务内容<textarea id="tContent" rows="3" placeholder="任务详细描述" oninput="tagEditorAuto('taskTagEd')">${esc(init.content||'')}</textarea></label>
     ${aiBtns}
+    <label>任务标签（自动从标题与内容提取，可修改，最多 5 个；不填写则不显示）</label>
+    ${tagEditorHtml('taskTagEd', initTags, autoTags, ['tTitle','tContent'])}
     ${isSub?'':`<label>所属需求（可选，已完成需求亦可关联）<select id="tReq" onchange="onTaskReqChange()">${reqOpts}</select></label>`}
     <div class="hint" id="tReqDateHint" style="display:none"></div>
     <div class="row2"><label>计划开始 *<input type="date" class="dp-native" data-dp-hide-car="1" id="tPlanStart" value="${t?.planStart||''}" onchange="onTaskPlanChange()"></label><label>计划结束 *<input type="date" class="dp-native" data-dp-hide-car="1" id="tPlanEnd" value="${t?.planEnd||''}" onchange="onTaskPlanChange()"></label></div>
@@ -1262,7 +1411,7 @@ function openTaskForm(id,parentId,preReqId,preset,onSaved){
     <label>进度 <span id="tProgressVal">${t?.progress||0}</span>%<input type="range" id="tProgress" min="0" max="100" step="5" value="${t?.progress||0}" oninput="document.getElementById('tProgressVal').textContent=this.value"></label>
     <label>代码粘贴栏<textarea id="tCode" rows="6" placeholder="粘贴相关代码（可选），完成后可对比">${esc(t?.codeBefore||'')}</textarea></label>
     <label>附件<input type="file" multiple onchange="addFiles(this)"></label><div id="attList" class="atts-box"></div>`;
-  showModal(t?'编辑任务':(isSub?'新建子任务':'新建任务'),body,async()=>{
+  showModal(isSub?(t?'编辑子任务':'新建子任务'):(t?'编辑任务':'新建任务'),body,async()=>{
     const title=document.getElementById('tTitle').value.trim();
     const content=document.getElementById('tContent').value.trim();
     const planStart=document.getElementById('tPlanStart').value;
@@ -1276,7 +1425,14 @@ function openTaskForm(id,parentId,preReqId,preset,onSaved){
     const _days=Math.round((new Date(planEnd+'T00:00:00')-new Date(planStart+'T00:00:00'))/86400000)+1;
     const _estMax=_days*24;
     if(estHours>_estMax)return toast(`预计工时不能超过 ${_days} 天的上限 ${_estMax} 小时（天数 × 24h）`,'err');
-    const newReqId=isSub?(parent.requirementId||''):(document.getElementById('tReq')?.value||'');
+    // 编辑子任务时：所属主任务可从下拉改选其他主任务
+    const newParent=(isSub&&t)?state.tasks.find(x=>x.id===document.getElementById('tParent')?.value):parent;
+    if(isSub&&!newParent) return toast('请选择所属主任务','err');
+    // 新建子任务、或编辑子任务改挂到另一个主任务时，子任务时间须落在主任务时间内；不匹配则阻断并提示手动修改
+    if(isSub&&(!t||newParent.id!==t.parentId)&&newParent.planStart&&newParent.planEnd
+       &&(planStart<newParent.planStart||planEnd>newParent.planEnd))
+      return toast(`时间不匹配，无法挂靠：所属主任务「${newParent.title}」时间为 ${fmtD(newParent.planStart)} ~ ${fmtD(newParent.planEnd)}，请先将子任务时间调整到此范围内，再保存挂靠`,'err');
+    const newReqId=isSub?(newParent?.requirementId||''):(document.getElementById('tReq')?.value||'');
     // 关联需求时，任务日期必须在需求计划时间段内
     if(newReqId){
       const range=reqDateRange(newReqId);
@@ -1284,8 +1440,8 @@ function openTaskForm(id,parentId,preReqId,preset,onSaved){
         return toast(`任务日期须在需求「${range.title}」计划时间内（${fmtD(range.start)} ~ ${fmtD(range.end)}）`,'err');
     }
     if(status==='done')progress=100;
-    const old=t; const obj={id:old?.id||uid(),parentId:isSub?parent.id:'',requirementId:newReqId,title,content,planStart,planEnd,estHours,progress,status,codeBefore:document.getElementById('tCode').value,codeAfter:old?.codeAfter||'',attachments:await persistAttachments(),actualStart:old?.actualStart||'',actualEnd:old?.actualEnd||'',actualHours:old?.actualHours||0,completeNote:old?.completeNote||'',completedAt:old?.completedAt||0,createdAt:old?.createdAt||Date.now(),updatedAt:Date.now(),history:old?.history?[...old.history]:[]};
-    if(old){ const ch=buildChanges([{label:'标题',from:old.title,to:title},{label:'内容',from:old.content,to:content},{label:'计划开始',from:old.planStart,to:planStart},{label:'计划结束',from:old.planEnd,to:planEnd},{label:'预计工时',from:old.estHours??'',to:estHours},{label:'状态',from:stText(old.status),to:stText(status)},{label:'进度',from:(old.progress||0)+'%',to:progress+'%'},{label:'所属需求',from:state.requirements.find(x=>x.id===old.requirementId)?.title||'无',to:state.requirements.find(x=>x.id===obj.requirementId)?.title||'无'}]);
+    const old=t; const obj={id:old?.id||uid(),parentId:isSub?(newParent?.id||''):'',requirementId:newReqId,title,content,tags:collectTagEditor('taskTagEd'),planStart,planEnd,estHours,progress,status,codeBefore:document.getElementById('tCode').value,codeAfter:old?.codeAfter||'',attachments:await persistAttachments(),actualStart:old?.actualStart||'',actualEnd:old?.actualEnd||'',actualHours:old?.actualHours||0,completeNote:old?.completeNote||'',completedAt:old?.completedAt||0,createdAt:old?.createdAt||Date.now(),updatedAt:Date.now(),history:old?.history?[...old.history]:[]};
+    if(old){ const ch=buildChanges([{label:'标题',from:old.title,to:title},{label:'内容',from:old.content,to:content},{label:'计划开始',from:old.planStart,to:planStart},{label:'计划结束',from:old.planEnd,to:planEnd},{label:'预计工时',from:old.estHours??'',to:estHours},{label:'状态',from:stText(old.status),to:stText(status)},{label:'进度',from:(old.progress||0)+'%',to:progress+'%'},{label:'所属需求',from:state.requirements.find(x=>x.id===old.requirementId)?.title||'无',to:state.requirements.find(x=>x.id===obj.requirementId)?.title||'无'},...(isSub?[{label:'所属主任务',from:state.tasks.find(x=>x.id===old.parentId)?.title||'无',to:newParent?.title||'无'}]:[])]);
       if(ch.length)addHistory(obj,'编辑任务',ch.join('；')); await apiSend('PUT',`/api/tasks/${old.id}`,obj); }
     else{ addHistory(obj,isSub?'创建子任务':'创建任务',`${isSub?'创建子任务':'创建任务'}「${title}」，计划 ${planStart} ~ ${planEnd}，预计 ${estHours}h`); await apiSend('POST','/api/tasks',obj); }
     if(!old){ if(parent)await pushTaskHistory(parent.id,'新增子任务',`新增子任务「${title}」`); if(obj.requirementId)await pushReqHistory(obj.requirementId,'新增任务',`新增任务「${title}」`);}
@@ -1299,7 +1455,9 @@ function openTaskForm(id,parentId,preReqId,preset,onSaved){
     if(!old) toast('任务已创建并展示','ok'); else toast('任务已更新','ok');
   });
   renderAttList();
+  renderTagEditor('taskTagEd');
   onTaskReqChange();  // 编辑/预选需求时立即套用日期限制
+  if(isSub) applySubDateRange();  // 子任务日期套用所属主任务时间段
 }
 function openComplete(id){
   const t=state.tasks.find(x=>x.id===id); if(!t)return; modalAttachments=(t.attachments||[]).map(a=>({...a}));
@@ -1349,7 +1507,7 @@ function renderSetting(){
   const isAdmin=state.user.role==='admin';
   // 新增设置子板块请追加在「审计日志」之前，保证审计日志始终排在最后
   const tabs=[{t:'account',l:'账户管理'}]; if(isAdmin) tabs.push({t:'perm',l:'功能权限'});
-  tabs.push({t:'migrate',l:'数据迁移与安全'}); if(isAdmin) tabs.push({t:'appearance',l:'外观'});
+  tabs.push({t:'migrate',l:'数据与安全'}); if(isAdmin) tabs.push({t:'appearance',l:'外观'});
   if(isAdmin) tabs.push({t:'aiconfig',l:'AI 设置'});
   // 普通成员可见的 AI 使用记录入口
   if(!isAdmin && can('ai','usage')) tabs.push({t:'aiusage',l:'AI 用量'});
@@ -1376,11 +1534,11 @@ function lazySetting(){
   else if(state.subtab==='dict'&&state.user.role==='admin')loadDict();
   else if(state.subtab==='migrate'){
     if(state.user.role==='admin') loadBackup();
-    loadSecurity();
+    loadSecurity(); // 登录设备板块在 loadSecurity 渲染完成后由 loadMySessions 填充
   }
   else if(state.subtab==='appearance'&&state.user.role==='admin')loadAppearance();
   else if(state.subtab==='audit'&&state.user.role==='admin')loadAudit();
-  else if(state.subtab==='account'&&state.user.role==='admin')loadMembers();
+  else if(state.subtab==='account'){ if(state.user.role==='admin') loadMembers(); }
   else if(state.subtab==='aiconfig'&&state.user.role==='admin')loadAiConfig();
   else if(state.subtab==='aiusage')loadAiUsage();
 }
@@ -1401,6 +1559,33 @@ function accountHtml(){
     <div class="form-row"><label>新密码（≥8 位，含特殊字符）</label><input type="password" id="pwdNew"></div>
     <button class="primary sm" onclick="savePassword()">更新密码</button></div>
     ${u.role==='admin'?`<div class="sec"><div class="sec-t">成员管理</div><div id="memberBox"><small class="muted">加载中…</small></div></div>`:''}`;
+}
+function devTypeName(ua){
+  if(!ua) return '未知设备';
+  if(/Mobile|Android|iPhone/i.test(ua)) return '手机';
+  if(/iPad|Tablet/i.test(ua)) return '平板';
+  if(/Macintosh|Windows|Linux/i.test(ua)) return '电脑';
+  return '浏览器';
+}
+async function loadMySessions(){
+  const box=document.getElementById('myDevBox'); if(!box) return;
+  try{
+    const r=await apiGet('/api/auth/sessions'); const items=r.items||[];
+    const cnt=document.getElementById('devCount'); if(cnt) cnt.textContent=`${items.length} / ${r.maxDevices} 台`;
+    box.innerHTML=`<div class="dev-list">${items.map(s=>`<div class="dev-row"><div><b>${devTypeName(s.ua)}</b> ${s.current?'<span class="tag green">当前设备</span>':''}
+      <div class="mini faint">${esc(s.ip||'')} · ${fmtDT(s.loginAt)} · ${esc((s.ua||'').slice(0,60))}</div></div>
+      ${s.current?'':`<button class="ghost2 sm danger" onclick="kickMySession('${esc(s.sid)}')">退出</button>`}</div>`).join('')}</div>
+      <div class="hint">单账号最多同时登录 ${r.maxDevices} 台设备（可在上方调整）；同一浏览器多标签页算 1 台。</div>
+      ${items.length>1?`<button class="ghost2 sm" onclick="logoutOtherSessions()">退出其他设备</button>`:''}`;
+  }catch(e){ box.innerHTML=`<div class="auth-err">${esc(e.message)}</div>`; }
+}
+async function logoutOtherSessions(){
+  if(!confirm('确定退出其他所有设备？')) return;
+  try{ await apiSend('POST','/api/auth/sessions/logout-others',{}); toast('其他设备已退出','ok'); loadMySessions(); }catch(e){toast(e.message,'err');}
+}
+async function kickMySession(sid){
+  if(!confirm('确定退出该设备？')) return;
+  try{ await apiDelete('/api/auth/sessions/'+encodeURIComponent(sid)); toast('已退出','ok'); loadMySessions(); }catch(e){toast(e.message,'err');}
 }
 async function saveProfile(){ try{ const v=document.getElementById('accNick').value; await apiSend('PUT','/api/auth/profile',{nickname:v}); state.user.nickname=v; toast('资料已保存','ok'); render(); if(state.user.role==='admin') lazySetting(); }catch(e){toast(e.message,'err');} }
 async function uploadAvatar(input){
@@ -1430,14 +1615,32 @@ async function savePassword(){
 }
 async function loadMembers(){ try{ const us=await apiGet('/api/users'); const box=document.getElementById('memberBox'); if(!box)return;
   box.innerHTML=`<div style="display:flex;justify-content:flex-end;margin-bottom:10px"><button class="primary sm" onclick="showCreateMemberModal()">+ 新增成员</button></div>
-  <div style="overflow-x:auto"><table class="tbl card-tbl"><thead><tr><th>账户</th><th>昵称</th><th>角色</th><th>状态</th><th>最近登录</th><th>操作</th></tr></thead><tbody>${us.map(u=>`<tr>
+  <div style="overflow-x:auto"><table class="tbl card-tbl"><thead><tr><th>账户</th><th>昵称</th><th>角色</th><th>状态</th><th>在线设备</th><th>最近登录</th><th>操作</th></tr></thead><tbody>${us.map(u=>`<tr>
     <td data-label="账户">${esc(u.username)}</td><td data-label="昵称">${esc(u.nickname||'')}</td>
     <td data-label="角色">${u.role==='admin'?'<span class="tag blue">管理员</span>':'<span class="tag gray">成员</span>'}</td>
     <td data-label="状态">${u.status==='active'?'<span class="tag green">正常</span>':'<span class="tag danger">禁用</span>'}</td>
+    <td data-label="在线设备"><span class="tag ${(u.onlineCount||0)>0?'blue':'gray'}">${u.onlineCount||0} 台</span></td>
     <td data-label="最近登录">${fmtDT(u.lastLogin)}</td>
-    <td data-label="操作" class="op-cell"><button class="ghost2 sm" onclick="toggleRole('${u.id}','${u.role==='admin'?'member':'admin'}')">${u.role==='admin'?'降为成员':'设为管理员'}</button>
+    <td data-label="操作" class="op-cell"><div class="ops-nowrap"><button class="ghost2 sm" onclick="showMemberDevices('${u.id}','${esc(u.username)}')">设备 / 踢出</button>
+      <button class="ghost2 sm" onclick="toggleRole('${u.id}','${u.role==='admin'?'member':'admin'}')">${u.role==='admin'?'降为成员':'设为管理员'}</button>
       <button class="ghost2 sm" onclick="toggleUserStatus('${u.id}','${u.status==='active'?'disabled':'active'}')">${u.status==='active'?'禁用':'启用'}</button>
-      <button class="ghost2 sm" onclick="forceLogoutUser('${u.id}')">强制下线</button></td></tr>`).join('')}</tbody></table></div>`; }catch(e){ toast(e.message,'err'); } }
+      <button class="ghost2 sm" onclick="forceLogoutUser('${u.id}')">强制下线</button></div></td></tr>`).join('')}</tbody></table></div>`; }catch(e){ toast(e.message,'err'); } }
+async function showMemberDevices(uid, username){
+  try{
+    const us=await apiGet('/api/users'); const u=us.find(x=>x.id===uid); if(!u) return;
+    const sess=u.sessions||[];
+    $('#modalRoot').innerHTML=`<div class="mask" onclick="if(event.target===this)closeModal()"><div class="modal">
+      <h3>${esc(username)} · 在线设备（${sess.length} 台）</h3>
+      <div class="mbody"><div class="dev-list">${sess.length?sess.map(s=>`<div class="dev-row"><div><b>${devTypeName(s.ua)}</b>
+        <div class="mini faint">${esc(s.ip||'')} · ${fmtDT(s.loginAt)} · ${esc((s.ua||'').slice(0,60))}</div></div>
+        <button class="ghost2 sm danger" onclick="adminKickSession('${uid}','${esc(s.sid)}')">踢出</button></div>`).join(''):'<div class="empty">当前无在线设备</div>'}</div></div>
+      <div class="mfoot"><button onclick="closeModal()">关闭</button></div></div></div>`;
+  }catch(e){toast(e.message,'err');}
+}
+async function adminKickSession(uid, sid){
+  if(!confirm('确定强制踢出该设备？该设备需要重新登录。')) return;
+  try{ await apiDelete(`/api/users/${uid}/sessions/${encodeURIComponent(sid)}`); toast('已强制踢出','ok'); closeModal(); loadMembers(); loadMySessions(); }catch(e){toast(e.message,'err');}
+}
 function showCreateMemberModal(){
   showModal('新增成员', `
     <label>账户名（邮箱或纯英文字母）<input type="text" id="newMemberUser" placeholder="如 alice@example.com 或 alice"></label>
@@ -1484,8 +1687,8 @@ const PERM_SCHEMA=[
     {k:'delete',l:'删除任务',icon:'🗑',dep:'view'},
     {k:'export',l:'导出 Excel',icon:'⬇',dep:'view'},
   ]},
-  {k:'inbox',l:'收集箱',icon:'📥',desc:'一句话速记与整理',items:[
-    {k:'view',l:'使用收集箱',icon:'👀'},
+  {k:'inbox',l:'灵感',icon:'💡',desc:'记录想法与待讨论事项，自动提取标签',items:[
+    {k:'view',l:'使用灵感',icon:'👀'},
     {k:'create',l:'记一笔',icon:'➕',dep:'view'},
     {k:'edit',l:'编辑速记',icon:'✏️',dep:'view'},
     {k:'delete',l:'删除速记',icon:'🗑',dep:'view'},
@@ -1495,7 +1698,7 @@ const PERM_SCHEMA=[
     {k:'account',l:'账户管理',icon:'👥',dep:'view'},
     {k:'perm',l:'功能权限',icon:'🔐',dep:'view'},
     {k:'backup',l:'备份与恢复',icon:'💾',dep:'view'},
-    {k:'migration',l:'数据迁移与安全',icon:'🔄',dep:'view'},
+    {k:'migration',l:'数据与安全',icon:'🔄',dep:'view'},
     {k:'audit',l:'审计日志',icon:'📜',dep:'view'},
     {k:'appearance',l:'外观设置',icon:'🎨',dep:'view'},
     {k:'security',l:'安全策略',icon:'🛡',dep:'view'},
@@ -1636,32 +1839,26 @@ async function saveDictItem(elOrType,code){
     state.dictMap=await apiGet('/api/dicts/map'); toast('字典已保存','ok'); }catch(e){toast(e.message,'err');}
 }
 
-/* ---------- 数据迁移与安全 ---------- */
+/* ---------- 数据与安全 ---------- */
 function migrateHtml(){
   const isAdmin = state.user.role === 'admin';
-  const importBox = isAdmin ? `<div class="mig-box"><h4>📥 旧 JSON 数据迁移</h4><p>兼容旧版导出的 JSON 数据文件，可合并或覆盖当前业务数据。导入前可预览条目数量。</p>
-      <div class="form-row"><label>选择 JSON 文件</label><input type="file" id="imFile" accept=".json"></div>
-      <div class="form-row"><label>模式</label><select id="imMode"><option value="merge">合并（保留现有）</option><option value="overwrite">覆盖（清空后导入）</option></select></div>
-      <button class="ghost2 sm" onclick="previewImport()">预览</button>
-      <button class="primary sm" onclick="importJson()">确认导入</button>
-      <div id="imPreview" style="margin-top:8px;font-size:13px;color:var(--muted)"></div></div>
-    <div class="mig-box"><h4>🔁 Excel 导入为需求</h4><p>把 Excel 表格中的行导入为需求。首行需含表头，识别“标题/优先级/状态/计划开始/计划结束/内容”等列。建议先下载模板，按模板格式填写后再导入。</p>
+  const importBox = isAdmin ? `<div class="mig-box mig-half"><h4>🔁 Excel 导入为需求</h4><p>把 Excel 表格中的行导入为需求。首行需含表头，识别“标题/优先级/状态/计划开始/计划结束/内容”等列。建议先下载模板，按模板格式填写后再导入。</p>
       <div class="form-row"><label>选择 Excel（.xlsx）</label><input type="file" id="xFile" accept=".xlsx,.xls"></div>
-      <button class="primary sm" onclick="importExcel()">导入为需求</button>
-      <button class="ghost2 sm" onclick="downloadReqTemplate()">⬇ 下载导入模板</button>
-      <div id="xPreview" style="margin-top:8px;font-size:13px;color:var(--muted)"></div></div>` : '';
+      <div id="xPreview" class="mig-tip"></div>
+      <div class="excel-btns"><button class="primary sm" onclick="importExcel()">导入为需求</button>
+      <button class="primary sm" onclick="downloadReqTemplate()">⬇ 下载导入模板</button></div></div>` : '';
   const backupBox = isAdmin ? `<div class="mig-box" style="grid-column:1/-1"><h4>🛡️ 自动备份与恢复 <span class="tag blue">服务端</span></h4>
       <p>采用 SQLite 一致性快照 + 附件打包 + gzip 压缩，支持定时自动备份、完整性校验、过期清理与本地恢复。备份由服务端生成，安全可控。</p>
       <div id="bkBox"><small class="muted">加载中…</small></div></div>` : '';
   const secBox = `<div class="mig-box" style="grid-column:1/-1"><h4>🔐 安全策略</h4>
       <p>连续登录失败临时锁定账户，防止暴力破解；可开启“关联任务全部完成后需求自动置为已完成”。</p>
       <div id="secBox"><small class="muted">加载中…</small></div></div>`;
-  const gcBox = isAdmin ? `<div class="mig-box" style="grid-column:1/-1"><h4>🧹 存储空间清理 <span class="tag gray">去重 + GC</span></h4>
+  const gcBox = isAdmin ? `<div class="mig-box mig-half"><h4>🧹 存储空间清理 <span class="tag gray">去重 + GC</span></h4>
       <p>相同内容的文件只存一份（按内容指纹去重）。系统每 6 小时自动清理超过 2 小时且无人引用的文件；也可手动清理。</p>
-      <button class="ghost2 sm" onclick="runGc(false)">清理未引用文件</button>
-      <button class="ghost2 sm" onclick="runGc(true)">强制清理（跳过宽限期）</button>
-      <div id="gcBox" style="margin-top:8px;font-size:13px;color:var(--muted)"></div></div>` : '';
-  return `<div class="migrate-grid">${importBox}${backupBox}${gcBox}${secBox}</div>`;
+      <div id="gcBox" class="mig-tip"></div>
+      <div class="mig-btn-row"><button class="ghost2 sm" onclick="runGc(false)">清理未引用文件</button>
+      <button class="ghost2 sm" onclick="runGc(true)">强制清理（跳过宽限期）</button></div></div>` : '';
+  return `<div class="migrate-grid">${importBox}${gcBox}${backupBox}${secBox}</div>`;
 }
 async function runGc(force){
   if(force && !confirm('强制清理会删除所有未被引用、且刚上传不足 2 小时的文件，可能导致尚未保存的附件丢失。确定继续？'))return;
@@ -1669,13 +1866,6 @@ async function runGc(force){
   try{ const r=await apiSend('POST',`/api/files/gc?force=${force?1:0}`,{}); if(box) box.textContent=`已清理 ${r.removed} 个未引用文件。`; toast(`清理完成，释放 ${r.removed} 个文件`,'ok'); }
   catch(e){ if(box) box.textContent=''; toast(e.message,'err'); }
 }
-async function previewImport(){ const f=document.getElementById('imFile').files[0]; if(!f)return toast('请选择 JSON 文件','err');
-  const fd=new FormData(); fd.append('file',f);
-  try{ const r=await apiForm('/api/migration/preview',fd); document.getElementById('imPreview').innerHTML=`可导入：需求 <b>${r.requirements}</b> · 任务 <b>${r.tasks}</b> · 附件 <b>${r.files}</b>`; }catch(e){document.getElementById('imPreview').innerHTML='';toast(e.message,'err');} }
-async function importJson(){ const f=document.getElementById('imFile').files[0]; if(!f)return toast('请选择 JSON 文件','err');
-  const mode=document.getElementById('imMode').value; if(mode==='overwrite'&&!confirm('覆盖模式将清空当前全部业务数据，确定？'))return;
-  const fd=new FormData(); fd.append('file',f); fd.append('mode',mode);
-  try{ const r=await apiForm('/api/migration/import-json',fd); toast(`导入完成：+${r.count.requirements} 需求 / +${r.count.tasks} 任务`,'ok'); await loadData(); render(); }catch(e){toast(e.message,'err');} }
 async function importExcel(){ const f=document.getElementById('xFile').files[0]; if(!f)return toast('请选择 Excel','err');
   const fd=new FormData(); fd.append('file',f);
   try{ const r=await apiForm('/api/migration/import-excel',fd); document.getElementById('xPreview').innerHTML=`已导入 <b>${r.count}</b> 条需求。`; await loadData(); render(); toast('Excel 导入完成','ok'); }catch(e){toast(e.message,'err');} }
@@ -1724,14 +1914,29 @@ async function backupDelete(el){ const name=_bname(el); if(!confirm('确定删�
   try{ await apiDelete('/api/backup/'+encodeURIComponent(name)); delete backupDeepVerified[name]; toast('已删除','ok'); loadBackup(); }catch(e){toast(e.message,'err');} }
 
 async function loadSecurity(){ try{ const s=await apiGet('/api/settings/security'); const box=document.getElementById('secBox'); if(!box)return;
-  box.innerHTML=`<div class="row2" style="max-width:none">
-    <div class="form-row"><label>失败锁定阈值（次）</label><input type="number" id="secMax" value="${s.maxFailedAttempts||5}" style="max-width:120px"></div>
-    <div class="form-row"><label>锁定时长（分钟）</label><input type="number" id="secLock" value="${s.lockMinutes||15}" style="max-width:120px"></div></div>
-    <div class="form-row"><label style="display:flex;align-items:center;gap:8px"><span class="switch"><input type="checkbox" id="secAuto" ${s.autoCompleteReq?'checked':''}><span class="slider"></span></span> 关联任务全部完成时，需求自动置为“已完成”</label></div>
-    <div class="form-row"><label style="display:flex;align-items:center;gap:8px"><span class="switch"><input type="checkbox" id="secReg" ${s.allowRegister!==false?'checked':''}><span class="slider"></span></span> 允许新用户自助注册（关闭后仅管理员可在账户管理中开通）</label></div>
-    <button class="primary sm" onclick="saveSecurity()">保存安全策略</button>`; }catch(e){toast(e.message,'err');} }
-async function saveSecurity(){ const s={maxFailedAttempts:+document.getElementById('secMax').value||5,lockMinutes:+document.getElementById('secLock').value||15,autoCompleteReq:document.getElementById('secAuto').checked,allowRegister:document.getElementById('secReg').checked};
-  try{ await apiSend('PUT','/api/settings/security',s); toast('安全策略已保存','ok'); }catch(e){toast(e.message,'err');} }
+  const md=Math.min(10,Math.max(1,+s.maxDevices||3));
+  box.innerHTML=`<div class="sec-nums">
+      <div class="pair">
+        <div class="form-row"><label>失败锁定阈值（次）</label><input type="number" id="secMax" min="1" value="${s.maxFailedAttempts||5}"></div>
+        <div class="form-row"><label>锁定时长（分钟）</label><input type="number" id="secLock" min="1" value="${s.lockMinutes||15}"></div>
+      </div>
+      <div class="form-row wide"><label>单账号最多登录设备数（1–10）</label><input type="number" id="secMaxDev" min="1" max="10" value="${md}"></div></div>
+    <div class="dev-sub"><div class="sub-t">📱 登录设备 <span id="devCount" class="tag blue"></span></div>
+      <div id="myDevBox"><small class="muted">加载中…</small></div></div>
+    <div class="sw-list">
+      <div class="sw-row"><div class="sw-lbl">关联任务全部完成时，需求自动置为“已完成”<small>任务全部完成后自动更新所属需求状态</small></div>
+        <label class="switch"><input type="checkbox" id="secAuto" ${s.autoCompleteReq?'checked':''}><span class="slider"></span></label></div>
+      <div class="sw-row"><div class="sw-lbl">允许新用户自助注册<small>关闭后仅管理员可在账户管理中开通，成员凭管理员分配的初始密码登录</small></div>
+        <label class="switch"><input type="checkbox" id="secReg" ${s.allowRegister!==false?'checked':''}><span class="slider"></span></label></div>
+    </div>
+    <button class="sec-save" onclick="saveSecurity()">保存策略</button>`;
+  loadMySessions(); }catch(e){toast(e.message,'err');} }
+async function saveSecurity(){
+  const md=Math.min(10,Math.max(1,+document.getElementById('secMaxDev').value||3));
+  const s={maxFailedAttempts:+document.getElementById('secMax').value||5,lockMinutes:+document.getElementById('secLock').value||15,
+    maxDevices:md,autoCompleteReq:document.getElementById('secAuto').checked,allowRegister:document.getElementById('secReg').checked};
+  try{ await apiSend('PUT','/api/settings/security',s); toast('安全策略已保存','ok'); loadMySessions(); }catch(e){toast(e.message,'err');}
+}
 
 /* ---------- 外观设置（主题 + 登录背景） ---------- */
 const APPEARANCE_DEFAULT = { theme:'light', bgMode:'gradient', bgColor:'#2563eb', bgImage:'', bgPreset:'codebreeze' };
@@ -1828,7 +2033,7 @@ function appearanceHtml(){
   return `<div class="hint">外观设置为全局设置，保存后对所有账户生效。主题即时切换；登录背景支持渐变预设（含代码清风）、纯色或图片地址（可填图片 API 接口）。</div>
     <div class="sec"><div class="sec-t">主题模式</div>
       <div class="form-row"><label>界面主题</label>
-        <select id="apTheme" onchange="previewTheme()">
+        <select id="apTheme" class="ap-select" onchange="previewTheme()">
           <option value="light" ${c.theme==='light'?'selected':''}>浅色</option>
           <option value="dark" ${c.theme==='dark'?'selected':''}>深色</option>
           <option value="system" ${c.theme==='system'?'selected':''}>跟随系统</option>
@@ -1836,14 +2041,14 @@ function appearanceHtml(){
       <p class="muted" style="font-size:12px">跟随系统会根据操作系统的深色/浅色偏好自动切换。</p></div>
     <div class="sec"><div class="sec-t">登录 / 注册页背景</div>
       <div class="form-row"><label>背景方式</label>
-        <select id="apBgMode" onchange="onBgModeChange()">
+        <select id="apBgMode" class="ap-select" onchange="onBgModeChange()">
           <option value="gradient" ${c.bgMode==='gradient'?'selected':''}>渐变预设</option>
           <option value="color" ${c.bgMode==='color'?'selected':''}>纯色</option>
           <option value="image" ${c.bgMode==='image'?'selected':''}>图片地址 / API</option>
         </select></div>
       <div id="apBgGradient" ${c.bgMode==='gradient'?'':'style="display:none"'}>
         <div class="form-row"><label>渐变预设</label>
-          <select id="apBgPreset" onchange="previewAppearance()">
+          <select id="apBgPreset" class="ap-select" onchange="previewAppearance()">
             <option value="codebreeze" ${(c.bgPreset==='codebreeze'||c.bgPreset==='workbuddy')?'selected':''}>代码清风</option>
             <option value="blue" ${c.bgPreset==='blue'?'selected':''}>科技蓝</option>
             <option value="purple" ${c.bgPreset==='purple'?'selected':''}>优雅紫</option>

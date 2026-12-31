@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     updatedAt INTEGER NOT NULL,
     attachments TEXT DEFAULT '[]',
     history TEXT DEFAULT '[]',
+    tags TEXT DEFAULT '[]',
     deleted INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS files (
@@ -308,6 +309,21 @@ def _norm_atts(atts):
     return out
 
 
+def _norm_tags(tags):
+    """归一化标签：纯文字（去掉 # 号）、去重、最多 5 个、单个最长 30 字。"""
+    if not isinstance(tags, list):
+        return []
+    out, seen = [], set()
+    for t in tags:
+        s = str(t or "").strip().lstrip("#").strip()[:30]
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+        if len(out) >= 5:
+            break
+    return out
+
+
 class Store:
     def __init__(self, db_path, upload_dir):
         self.upload_dir = upload_dir
@@ -362,6 +378,11 @@ class Store:
                     self.conn.execute("PRAGMA table_info(%s)" % t).fetchall()]
             if "attachments" not in cols:
                 self.conn.execute("ALTER TABLE %s ADD COLUMN attachments TEXT DEFAULT '[]'" % t)
+        # 老库补任务标签字段（纯文字标签，最多 5 个）
+        tcols = [r["name"] for r in
+                 self.conn.execute("PRAGMA table_info(tasks)").fetchall()]
+        if "tags" not in tcols:
+            self.conn.execute("ALTER TABLE tasks ADD COLUMN tags TEXT DEFAULT '[]'")
 
     def _migrate_file_meta(self):
         """老库文件补 createdAt（设为当前时间，避免被首次 GC 立即清理）。"""
@@ -605,14 +626,14 @@ class Store:
         with self._lock:
             if all_data:
                 rows = self.conn.execute(
-                    "SELECT * FROM requirements WHERE deleted=0 ORDER BY createdAt DESC").fetchall()
+                    "SELECT * FROM requirements WHERE deleted=0 ORDER BY updatedAt DESC, createdAt DESC, id DESC").fetchall()
             elif owner_id is not None:
                 rows = self.conn.execute(
                     "SELECT * FROM requirements WHERE deleted=0 AND (ownerId=? OR ownerId='') "
-                    "ORDER BY createdAt DESC", (owner_id,)).fetchall()
+                    "ORDER BY updatedAt DESC, createdAt DESC, id DESC", (owner_id,)).fetchall()
             else:
                 rows = self.conn.execute(
-                    "SELECT * FROM requirements WHERE deleted=0 ORDER BY createdAt DESC").fetchall()
+                    "SELECT * FROM requirements WHERE deleted=0 ORDER BY updatedAt DESC, createdAt DESC, id DESC").fetchall()
         return [self._row_to_req(r) for r in rows]
 
     def get_requirement(self, rid):
@@ -681,20 +702,27 @@ class Store:
         with self._lock:
             if all_data:
                 rows = self.conn.execute(
-                    "SELECT * FROM tasks WHERE deleted=0 ORDER BY createdAt ASC").fetchall()
+                    "SELECT * FROM tasks WHERE deleted=0 ORDER BY updatedAt DESC, createdAt DESC, id DESC").fetchall()
             elif owner_id is not None:
                 rows = self.conn.execute(
                     "SELECT * FROM tasks WHERE deleted=0 AND (ownerId=? OR ownerId='') "
-                    "ORDER BY createdAt ASC", (owner_id,)).fetchall()
+                    "ORDER BY updatedAt DESC, createdAt DESC, id DESC", (owner_id,)).fetchall()
             else:
                 rows = self.conn.execute(
-                    "SELECT * FROM tasks WHERE deleted=0 ORDER BY createdAt ASC").fetchall()
+                    "SELECT * FROM tasks WHERE deleted=0 ORDER BY updatedAt DESC, createdAt DESC, id DESC").fetchall()
         return [self._row_to_task(r) for r in rows]
 
     def get_task(self, tid):
         with self._lock:
             row = self.conn.execute("SELECT * FROM tasks WHERE id=? AND deleted=0", (tid,)).fetchone()
         return self._row_to_task(row) if row else None
+
+    def list_children(self, tid):
+        """列出某任务下未删除的直接子任务（用于删除前判断是否存在子任务）。"""
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT id, title FROM tasks WHERE parentId=? AND deleted=0", (tid,)).fetchall()
+        return [dict(r) for r in rows]
 
     def list_descendants(self, tid):
         """递归列出某任务的所有后代 id（子任务、孙任务…）。
@@ -717,14 +745,15 @@ class Store:
     def save_task(self, data):
         att = _norm_atts(data.get("attachments") or [])
         hist = data.get("history") or []
+        tags = _norm_tags(data.get("tags") or [])
         deleted = 1 if data.get("deleted") else 0
         with self._lock:
             self.conn.execute(
                 "INSERT INTO tasks "
                 "(id,ownerId,parentId,requirementId,title,content,planStart,planEnd,"
                 "estHours,progress,status,codeBefore,codeAfter,actualStart,actualEnd,"
-                "actualHours,completeNote,completedAt,createdAt,updatedAt,attachments,history,deleted) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                "actualHours,completeNote,completedAt,createdAt,updatedAt,attachments,history,tags,deleted) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(id) DO UPDATE SET "
                 "ownerId=excluded.ownerId, parentId=excluded.parentId, "
                 "requirementId=excluded.requirementId, title=excluded.title, "
@@ -736,7 +765,7 @@ class Store:
                 "actualHours=excluded.actualHours, completeNote=excluded.completeNote, "
                 "completedAt=excluded.completedAt, updatedAt=excluded.updatedAt, "
                 "attachments=excluded.attachments, history=excluded.history, "
-                "deleted=excluded.deleted",
+                "tags=excluded.tags, deleted=excluded.deleted",
                 (data["id"], data.get("ownerId", ""), data.get("parentId", ""),
                  data.get("requirementId", ""), data.get("title", ""),
                  data.get("content", ""), data.get("planStart", ""),
@@ -747,7 +776,8 @@ class Store:
                  data.get("actualHours", 0), data.get("completeNote", ""),
                  data.get("completedAt", 0), data.get("createdAt", 0),
                  data.get("updatedAt", 0), json.dumps(att, ensure_ascii=False),
-                 json.dumps(hist, ensure_ascii=False), deleted))
+                 json.dumps(hist, ensure_ascii=False), json.dumps(tags, ensure_ascii=False),
+                 deleted))
             self.conn.commit()
         # 附件权威存到关联表（旧 JSON 字段保留作为兼容快照）
         self.sync_attachments("task", data["id"], att)
@@ -772,6 +802,10 @@ class Store:
         linked = self.list_attachments("task", d["id"])
         d["attachments"] = linked if linked else _norm_atts(json.loads(d.get("attachments") or "[]"))
         d["history"] = json.loads(d.get("history") or "[]")
+        try:
+            d["tags"] = _norm_tags(json.loads(d.get("tags") or "[]"))
+        except (ValueError, TypeError):
+            d["tags"] = []
         return d
 
     # ---------- 文件（内容寻址去重 + GC） ----------
@@ -1081,12 +1115,20 @@ class Store:
                 "maxFailedAttempts": 5,
                 "lockMinutes": 15,
                 "autoCompleteReq": True,
+                "maxDevices": 3,
             })
         else:
             sec = self.get_setting("security", {})
-            if isinstance(sec, dict) and "autoCompleteReq" not in sec:
-                sec["autoCompleteReq"] = True
-                self.set_setting("security", sec)
+            if isinstance(sec, dict):
+                changed = False
+                if "autoCompleteReq" not in sec:
+                    sec["autoCompleteReq"] = True
+                    changed = True
+                if "maxDevices" not in sec:
+                    sec["maxDevices"] = 3
+                    changed = True
+                if changed:
+                    self.set_setting("security", sec)
         if self.get_setting("appearance") is None:
             self.set_setting("appearance", {
                 "theme": "light",
