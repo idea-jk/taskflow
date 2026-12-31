@@ -90,6 +90,8 @@ jobs:
           fi
           VER="${RAW#v}"
           echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          # 版本信息（写入镜像环境变量，供「设置 → 关于系统」展示）
+          echo "build_time=$(date -u '+%Y-%m-%d %H:%M UTC')" >> "$GITHUB_OUTPUT"
           if [ -n "$VER" ]; then
             echo "is_release=true" >> "$GITHUB_OUTPUT"
           else
@@ -138,6 +140,11 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # 注入应用版本信息（无版本号的分支构建记为开发版）
+          build-args: |
+            APP_VERSION=${{ steps.norm.outputs.ver || '0.0.0-dev' }}
+            APP_BUILD_TIME=${{ steps.norm.outputs.build_time }}
+            APP_GIT_SHA=${{ github.sha }}
           # 利用 GitHub Actions 缓存加速后续构建
           cache-from: type=gha
           cache-to: type=gha,mode=max

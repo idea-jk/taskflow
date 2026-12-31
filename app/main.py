@@ -3,6 +3,7 @@ import datetime
 import hashlib
 import logging
 import os
+import platform
 import re
 import secrets
 import sys
@@ -25,12 +26,15 @@ import backup as BK
 import excel as XL
 import migration as MIG
 import ai as AI
+import version as V
 from config import load_config
 from store import Store, FINE_TO_COARSE, ADMIN_GUARD, ensure_admin_guard, merge_history
 
 app = FastAPI(title="TaskFlow 任务流")
 store = None
 HTTPS_FLAG = True
+ACTIVE_CONF_PATH = ""   # 当前生效的配置文件路径（供「关于系统」展示）
+UPDATE_CHECK_INTERVAL_MS = 24 * 3600 * 1000   # 自动检查更新间隔：24 小时
 
 # O2：上传大小限制（仅限制大小，不限制文件类型以保持兼容）
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024   # 单文件 20MB
@@ -821,6 +825,106 @@ async def put_appearance(payload: dict, request: Request, admin=Depends(require_
     return cur
 
 
+# ================= 系统版本与更新检查 =================
+def _update_cfg():
+    cfg = store.get_setting("update", {}) or {}
+    return {"autoCheck": cfg.get("autoCheck", True) is not False}
+
+
+def _update_state():
+    st = store.get_setting("update_state", {}) or {}
+    return {
+        "lastCheck": st.get("lastCheck", 0) or 0,
+        "latest": st.get("latest", "") or "",
+        "hasUpdate": bool(st.get("hasUpdate")),
+        "name": st.get("name", "") or "",
+        "url": st.get("url") or V.RELEASES_URL,
+        "publishedAt": st.get("publishedAt", "") or "",
+        "notes": st.get("notes", "") or "",
+        "error": st.get("error", "") or "",
+    }
+
+
+def _do_check_update():
+    """请求 GitHub Releases 并缓存检查结果；失败时保留上次成功结果并记录 error。"""
+    cur = V.current_version()
+    state = {
+        "lastCheck": now_ms(), "current": cur, "latest": "", "hasUpdate": False,
+        "name": "", "url": V.RELEASES_URL, "publishedAt": "", "notes": "", "error": "",
+    }
+    try:
+        rel = V.fetch_latest()
+        state["latest"] = rel["tag"]
+        state["hasUpdate"] = V.is_newer(rel["tag"], cur)
+        state["name"] = rel["name"]
+        state["url"] = rel["url"]
+        state["publishedAt"] = rel["publishedAt"]
+        state["notes"] = rel["notes"]
+    except Exception as e:
+        logging.info("[update] 检查更新失败：%s" % e)
+        state["error"] = str(e) if isinstance(e, V.UpdateError) else "无法连接更新服务器，请检查网络后重试"
+        prev = store.get_setting("update_state", {}) or {}
+        if prev.get("latest"):
+            state["latest"] = prev.get("latest", "")
+            state["hasUpdate"] = bool(prev.get("hasUpdate"))
+            state["name"] = prev.get("name", "")
+            state["url"] = prev.get("url") or V.RELEASES_URL
+            state["publishedAt"] = prev.get("publishedAt", "")
+            state["notes"] = prev.get("notes", "")
+    store.set_setting("update_state", state)
+    return state
+
+
+@app.get("/api/system/version")
+def system_version(user=Depends(get_current_user)):
+    """系统信息：版本、运行方式、运行环境、数据/配置路径与最近一次更新检查结果。"""
+    need_perm(user, "setting", "view")
+    try:
+        data_dir = os.path.dirname(os.path.abspath(store.db_path))
+    except Exception:
+        data_dir = ""
+    return {
+        "version": V.current_version(),
+        "runtime": V.runtime_kind(),
+        "buildTime": V.build_time(),
+        "gitSha": V.git_sha(),
+        "os": platform.system() or "",
+        "arch": platform.machine() or "",
+        "python": platform.python_version(),
+        "dataDir": data_dir,
+        "confPath": ACTIVE_CONF_PATH or "",
+        "repo": V.REPO,
+        "releasesUrl": V.RELEASES_URL,
+        "autoCheck": _update_cfg()["autoCheck"],
+        "update": _update_state(),
+    }
+
+
+@app.post("/api/system/check-update")
+def system_check_update(request: Request, user=Depends(get_current_user)):
+    """手动检查更新；失败也返回 200 + error 字段，由前端友好提示。"""
+    need_perm(user, "setting", "view")
+    st = _do_check_update()
+    logging.info("[update] 手动检查更新：current=%s latest=%s" % (
+        st.get("current"), st.get("latest") or "-"))
+    return st
+
+
+@app.get("/api/settings/update")
+async def get_update_settings(user=Depends(get_current_user)):
+    need_perm(user, "setting", "view")
+    return _update_cfg()
+
+
+@app.put("/api/settings/update")
+def put_update_settings(payload: dict, request: Request, admin=Depends(require_admin)):
+    cfg = _update_cfg()
+    cfg["autoCheck"] = bool((payload or {}).get("autoCheck", True))
+    store.set_setting("update", cfg)
+    audit(request, admin, "edit_update", "自动检查更新：" + ("开启" if cfg["autoCheck"] else "关闭"))
+    return {"ok": True, "autoCheck": cfg["autoCheck"]}
+
+
 @app.get("/api/audit")
 async def get_audit(request: Request, admin=Depends(require_admin)):
     return store.list_audit(300)
@@ -1501,6 +1605,35 @@ def start_backup_daemon():
     t.start()
 
 
+# ---------- 自动检查更新守护线程 ----------
+_update_thread_started = False
+
+
+def start_update_daemon():
+    """启动后自动检查一次，此后每 24 小时检查；失败静默，仅记录日志。"""
+    global _update_thread_started
+    if _update_thread_started:
+        return
+    _update_thread_started = True
+
+    def loop():
+        time.sleep(20)   # 稍等，避免与启动初始化、备份抢占资源
+        while True:
+            try:
+                if _update_cfg()["autoCheck"]:
+                    last = _update_state().get("lastCheck", 0) or 0
+                    if now_ms() - last >= UPDATE_CHECK_INTERVAL_MS:
+                        st = _do_check_update()
+                        if st.get("hasUpdate"):
+                            logging.info("[update] 发现新版本 %s（当前 %s）" % (
+                                st.get("latest"), st.get("current")))
+            except Exception as e:
+                logging.warning("[update] 自动检查更新异常：%s" % e)
+            time.sleep(3600)
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
 # AI 板块路由（/api/ai/*）
 app.include_router(AI.router)
 
@@ -1685,7 +1818,7 @@ def load_cert(cert_dir, cert_name):
 
 
 def main():
-    global store, HTTPS_FLAG, BACKUP_DIR
+    global store, HTTPS_FLAG, BACKUP_DIR, ACTIVE_CONF_PATH
     parser = argparse.ArgumentParser(description="TaskFlow 任务流")
     parser.add_argument("-c", "-conf", "--conf", default="conf/conf.toml")
     parser.add_argument("-port", "--port", type=int, default=0)
@@ -1704,6 +1837,7 @@ def main():
         return p
 
     conf_path = _abs(args.conf)
+    ACTIVE_CONF_PATH = conf_path
     ensure_conf_file(conf_path)
     cfg = load_config(conf_path)
     if args.port > 0:
@@ -1736,6 +1870,7 @@ def main():
     AI.init(store, A, need_perm, perms_for, get_current_user, _scope, _require_owner, audit)
     start_backup_daemon()
     start_gc_daemon()
+    start_update_daemon()
 
     ssl_certfile = ssl_keyfile = None
     if cfg.https:

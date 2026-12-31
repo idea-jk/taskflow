@@ -164,7 +164,9 @@ const state = { view: 'home', subtab: 'account', requirements: [], tasks: [], in
   taskFilters: { title:'', content:'', dateFrom:'', dateTo:'', status:'' },
   // 筛选草稿：输入框只写草稿，点击「查询」后才同步到上面的正式筛选条件
   reqDraft: { title:'', content:'', dateFrom:'', dateTo:'', priority:'', status:'' },
-  taskDraft: { title:'', content:'', dateFrom:'', dateTo:'', status:'' } };
+  taskDraft: { title:'', content:'', dateFrom:'', dateTo:'', status:'' },
+  // 系统版本与更新检查（设置 → 关于系统）
+  versionInfo: null, versionChecking: false, ignoredVersion: '' };
 function isMobile(){ return window.matchMedia('(max-width: 900px)').matches; }
 let modalAttachments = [];
 
@@ -309,10 +311,12 @@ function renderNav() {
   // 设置板块不再在左侧展开子菜单：所有导航项统一为普通按钮，
   // 点击「设置」直接进入，右侧 tab 栏负责切换各设置板块。
   const navs = NAV.filter(n => (!n.ai || can('ai','view')) && (!n.inbox || can('inbox','view')));
+  const updDot = updateDot();
   $('#sideNav').innerHTML = navs.map(n => {
     const active = state.view === n.key;
+    const dot = (n.key === 'setting' && updDot) ? '<span class="nav-dot" title="发现新版本"></span>' : '';
     return `<button class="nav-item ${active?'active':''}" onclick="navClick('${n.key}')">
-      <span class="ic">${n.icon}</span><span class="txt">${n.label}</span></button>`;
+      <span class="ic">${n.icon}</span><span class="txt">${n.label}</span>${dot}</button>`;
   }).join('');
   // 移动左侧图标栏高亮 + AI / 灵感入口权限控制（与侧栏一致）
   const railAi = $('#railAi');
@@ -423,12 +427,12 @@ function previewImageAtt(id){
   openImageViewer(attThumbUrl(a), a.name);
 }
 function downloadAtt(id){ const a=modalAttachments.find(x=>x.id===id); if(!a)return;
-  if(a.blob){ const url=URL.createObjectURL(a.blob); const el=document.createElement('a'); el.href=url; el.download=a.name; el.click(); setTimeout(()=>URL.revokeObjectURL(url),2000);} else downloadFile(`/api/files/${id}`); }
+  if(a.blob){ const url=URL.createObjectURL(a.blob); const el=document.createElement('a'); el.href=url; el.download=a.name; el.click(); setTimeout(()=>URL.revokeObjectURL(url),2000);} else downloadFile(`/api/files/${id}`, a.name); }
 async function uploadNewFiles(){ const nf=modalAttachments.filter(a=>a.blob); if(!nf.length) return [];
   const fd=new FormData(); nf.forEach(a=>fd.append('files',a.blob,a.name)); return await apiForm('/api/files',fd); }
 async function persistAttachments(){ const up=await uploadNewFiles(); let i=0; return modalAttachments.map(a=>a.blob?up[i++]:{id:a.id,name:a.name,size:a.size,type:a.type}); }
 function attsHtml(list){ if(!list||!list.length)return'';
-  const files=list.filter(a=>!isImageAtt(a)).map(a=>`<a onclick="downloadFile('/api/files/${a.id}')" title="${esc(a.name)}">${esc(shortAttName(a.name))}</a>`);
+  const files=list.filter(a=>!isImageAtt(a)).map(a=>`<a data-name="${esc(a.name)}" onclick="downloadFile('/api/files/${a.id}',this.dataset.name)" title="${esc(a.name)}">${esc(shortAttName(a.name))}</a>`);
   const imgs=list.filter(a=>isImageAtt(a));
   let html='<div class="atts"><div class="atts-title">附件</div>';
   // 图片缩略图加载失败时降级为文件名链接，避免误以为“附件不见了”
@@ -571,13 +575,21 @@ function ivOneToOne(){
   ivState.tx=0; ivState.ty=0;
   ivSetScale(ivState.natW&&ivState.baseW ? ivState.natW/ivState.baseW : 1);
 }
-async function downloadFile(path){
+// 附件下载：优先用附件自身原名（preferredName，上传时的完整文件名），
+// 无则解析 Content-Disposition（兼容 filename*=utf-8'' 大小写与带引号/不带引号写法）。
+async function downloadFile(path, preferredName){
   try{
     const res = await fetch(path, { credentials:'same-origin' });
     if(!res.ok){ const t=await res.text(); throw new Error(cleanErr(t,res.status)); }
     const blob=await res.blob(); const cd=res.headers.get('Content-Disposition')||'';
-    let name='download'; const m1=/filename\*=UTF-8''([^;]+)/.exec(cd); const m2=/filename="?([^";]+)"?/.exec(cd);
-    if(m1)name=decodeURIComponent(m1[1]); else if(m2)name=m2[1];
+    let name=(preferredName||'').trim();
+    if(!name){
+      const m1=/filename\*\s*=\s*utf-8''([^;]+)/i.exec(cd);
+      const m2=/filename\s*=\s*"([^"]+)"/i.exec(cd) || /filename\s*=\s*([^;]+)/i.exec(cd);
+      if(m1){ try{ name=decodeURIComponent(m1[1].trim()); }catch(err){ name=m1[1].trim(); } }
+      else if(m2){ name=m2[1].trim(); }
+    }
+    if(!name) name='download';
     const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=name; a.click();
     setTimeout(()=>URL.revokeObjectURL(url),2000);
   }catch(e){ toast(e.message,'err'); }
@@ -1511,6 +1523,8 @@ function renderSetting(){
   if(isAdmin) tabs.push({t:'aiconfig',l:'AI 设置'});
   // 普通成员可见的 AI 使用记录入口
   if(!isAdmin && can('ai','usage')) tabs.push({t:'aiusage',l:'AI 用量'});
+  // 关于系统固定排在「审计日志」之前（审计日志始终最后）；所有可进入设置页的账户都可见
+  tabs.push({t:'about',l:'关于系统'+(updateDot()?'<span class="tab-dot"></span>':'')});
   if(isAdmin) tabs.push({t:'audit',l:'审计日志'}); // 固定最后
   if(state.subtab==='perm'&&!isAdmin)state.subtab='account';
   if(state.subtab==='dict'&&!isAdmin)state.subtab='account';
@@ -1527,6 +1541,7 @@ function renderSetting(){
   else if(state.subtab==='audit')body=auditHtml();
   else if(state.subtab==='aiconfig')body=aiConfigHtml();
   else if(state.subtab==='aiusage')body=aiUsageHtml();
+  else if(state.subtab==='about')body=aboutHtml();
   $('#view').innerHTML=head+tabBar+`<div class="detail" style="max-width:980px">${body}</div>`;
 }
 function lazySetting(){
@@ -1541,6 +1556,238 @@ function lazySetting(){
   else if(state.subtab==='account'){ if(state.user.role==='admin') loadMembers(); }
   else if(state.subtab==='aiconfig'&&state.user.role==='admin')loadAiConfig();
   else if(state.subtab==='aiusage')loadAiUsage();
+  else if(state.subtab==='about')loadAbout();
+}
+
+/* ================= 系统版本与更新检查（设置 → 关于系统） ================= */
+function ignoredUpdateVersion(){
+  try{ return state.ignoredVersion || localStorage.getItem('tf_ignore_version') || ''; }
+  catch(e){ return state.ignoredVersion || ''; }
+}
+// 有新版本且未忽略时返回 true；红点与登录提示仅管理员可见
+function updateDot(){
+  const info = state.versionInfo, u = info && info.update;
+  if(!info || !u || !u.hasUpdate || !u.latest) return false;
+  if(state.user && state.user.role !== 'admin') return false;
+  if(ignoredUpdateVersion() === u.latest) return false;
+  return true;
+}
+async function loadVersionInfo(){
+  try{
+    const info = await apiGet('/api/system/version');
+    state.versionInfo = info;
+    renderNav();
+    if(state.view === 'setting' && state.subtab === 'about') render();
+    maybeNotifyUpdate(info);
+  }catch(e){ /* 版本信息加载失败静默，不影响使用 */ }
+}
+function maybeNotifyUpdate(info){
+  const u = info && info.update;
+  if(!u || !u.hasUpdate || !u.latest) return;
+  if(state.user && state.user.role !== 'admin') return;
+  if(ignoredUpdateVersion() === u.latest) return;
+  try{ if(sessionStorage.getItem('tf_update_toasted') === u.latest) return; }catch(e){}
+  // 等其它 toast（如「欢迎回来」）消失后再提示，避免互相覆盖
+  let tries = 0;
+  const fire = () => {
+    const el = document.getElementById('toast');
+    if(el && el.classList.contains('show') && tries < 6){ tries++; setTimeout(fire, 800); return; }
+    try{ sessionStorage.setItem('tf_update_toasted', u.latest); }catch(e){}
+    toast('发现新版本 ' + u.latest + '，可前往「设置 → 关于系统」查看','ok');
+  };
+  setTimeout(fire, 1200);
+}
+function runtimeName(r){ return r==='docker' ? 'Docker 容器' : (r==='binary' ? '单文件二进制（onefile）' : '源码运行'); }
+function aboutHtml(){
+  return `<div id="aboutBox">${state.versionInfo ? aboutBodyHtml(state.versionInfo) : '<div class="empty">加载中…</div>'}</div>`;
+}
+function renderAboutNow(){
+  const box = document.getElementById('aboutBox');
+  if(box) box.innerHTML = state.versionInfo ? aboutBodyHtml(state.versionInfo) : '<div class="empty">加载中…</div>';
+}
+function aboutBodyHtml(info){
+  const upd = info.update || {};
+  const cur = String(info.version || '');
+  const latest = String(upd.latest || '');
+  const has = !!upd.hasUpdate;
+  const checking = !!state.versionChecking;
+  const ignored = !!latest && ignoredUpdateVersion() === latest;
+  const isAdmin = !!(state.user && state.user.role === 'admin');
+  const lastCheck = upd.lastCheck ? fmtDT(upd.lastCheck) : '从未检查';
+  const envTxt = [info.os, info.arch].filter(Boolean).join(' ').trim();
+  const verClean = latest.replace(/^v/, '');
+  const sub = `项目任务管理系统` + (info.gitSha ? ` · 提交 <span class="mono">${esc(String(info.gitSha).slice(0,7))}</span>` : '');
+  const grid = `<div class="vgrid">
+      <div class="vcell"><div class="k">当前版本</div><div class="v mono">v${esc(cur)}</div></div>
+      <div class="vcell"><div class="k">运行方式</div><div class="v">${esc(runtimeName(info.runtime))}</div></div>
+      <div class="vcell"><div class="k">运行环境</div><div class="v">${esc(envTxt)}${envTxt?' · ':''}Python ${esc(info.python||'')}</div></div>
+      <div class="vcell"><div class="k">构建时间</div><div class="v mono">${esc(info.buildTime||'—')}</div></div>
+      <div class="vcell"><div class="k">数据目录</div><div class="v mono">${esc(info.dataDir||'—')}</div></div>
+      <div class="vcell"><div class="k">配置文件</div><div class="v mono">${esc(info.confPath||'—')}</div></div>
+    </div>`;
+
+  let stateHtml = '';
+  if(checking){
+    stateHtml = `<div class="ustate"><span class="ico new">…</span><div><div class="utitle">正在检查更新…</div>
+      <div class="usub">上次检查：${esc(lastCheck)} · 更新源 GitHub Releases</div></div></div>`;
+  } else if(upd.error){
+    stateHtml = `<div class="ustate"><span class="ico err">!</span><div><div class="utitle">无法检查更新</div>
+      <div class="usub">${esc(upd.error)} · 上次尝试：${esc(lastCheck)}</div></div></div>
+      <div class="vnote">请检查服务器网络或代理设置；内网离线环境可关闭「自动检查更新」，不影响系统正常使用。也可手动前往 GitHub Releases 页面查看最新版本。</div>`;
+  } else if(!upd.lastCheck){
+    stateHtml = `<div class="ustate"><span class="ico new">?</span><div><div class="utitle">尚未检查更新</div>
+      <div class="usub">点击「检查更新」获取最新版本信息 · 更新源 GitHub Releases</div></div></div>`;
+  } else if(has){
+    const notes = String(upd.notes||'').split('\n').map(x=>x.trim()).filter(Boolean).slice(0,6);
+    stateHtml = `<div class="ustate"><span class="ico new">⬆</span><div><div class="utitle">发现新版本 <span class="tag blue">v${esc(verClean)}</span> <span class="tag gray">当前 v${esc(cur)}</span>${ignored?' <span class="tag gray">已忽略提示</span>':''}</div>
+      <div class="usub">${upd.publishedAt?`发布时间：${esc(String(upd.publishedAt).slice(0,10))} · `:''}检查时间：${esc(lastCheck)} · 更新源 GitHub Releases</div></div></div>
+      ${notes.length?`<ul class="updlist">${notes.map(n=>`<li>${esc(n.replace(/^[-*#\s]+/,''))}</li>`).join('')}</ul>`:''}`;
+  } else {
+    stateHtml = `<div class="ustate"><span class="ico ok">✓</span><div><div class="utitle">当前已是最新版本</div>
+      <div class="usub">上次检查：${esc(lastCheck)} · 更新源 GitHub Releases</div></div></div>`;
+  }
+
+  let cmdHtml = '';
+  if(has && info.runtime === 'docker' && !upd.error){
+    cmdHtml = `<div class="cmdbox"><span class="cmt"># 拉取新版本镜像（Docker Hub / GHCR 二选一）</span>
+docker pull idea-jk/taskflow:${esc(verClean)}
+docker pull ghcr.io/idea-jk/taskflow:${esc(verClean)}
+<span class="cmt"># 重建容器（数据在 /app/data 卷，不会丢失）</span>
+docker compose up -d</div>`;
+  }
+
+  const checkBtn = `<button class="primary sm" onclick="checkUpdate()" ${checking?'disabled':''}>${checking?'检查中…':'⟳ 检查更新'}</button>`;
+  const releasesBtn = `<button class="ghost2 sm" onclick="openReleases()">${has?'查看 Releases':'查看历史版本'}</button>`;
+  let acts;
+  if(has && !upd.error){
+    acts = (info.runtime === 'docker'
+        ? `<button class="primary sm" onclick="copyUpgradeCmd()">复制升级命令</button>`
+        : `<button class="primary sm" onclick="openReleases()">前往下载（GitHub Releases）</button>`)
+      + releasesBtn
+      + (ignored ? `<button class="ghost2 sm" onclick="unignoreVersion()">恢复提醒</button>`
+                 : `<button class="ghost2 sm" onclick="ignoreVersion()">忽略此版本</button>`)
+      + checkBtn;
+  } else {
+    acts = checkBtn + releasesBtn;
+  }
+
+  const swOn = info.autoCheck !== false;
+  const sw = `<div class="sw-list" style="margin-top:14px">
+      <div class="sw-row">
+        <div class="sw-lbl">自动检查更新
+          <small>服务启动后自动检查一次，之后每 24 小时检查；发现新版本时在侧栏「设置」与「关于系统」页签显示红点，仅管理员可见提示；无网络时静默跳过，不影响使用</small>
+        </div>
+        <label class="switch${isAdmin?'':' disabled'}"><input type="checkbox" ${swOn?'checked':''} ${isAdmin?'':'disabled'} onchange="toggleAutoCheck(this.checked)"><span class="slider"></span></label>
+      </div>
+    </div>
+    <div class="ufoot">自动检查开关仅管理员可修改。检查结果保存在服务端，更新源为 GitHub Releases（idea-jk/taskflow）。</div>`;
+
+  let how;
+  if(info.runtime === 'docker'){
+    how = `<b>Docker：</b>拉取新版本镜像（如 <span class="mono">idea-jk/taskflow:${esc(verClean||'<版本号>')}</span>）后执行 <span class="mono">docker compose up -d</span> 重建容器；数据在 <span class="mono">/app/data</span> 卷，不会丢失。`;
+  } else if(info.runtime === 'binary'){
+    how = `<b>单文件二进制：</b>下载新版本替换 <span class="mono">taskflow</span> 文件后重启服务（保留 data/ 与 conf/）。`;
+  } else {
+    how = `<b>源码运行：</b>在项目目录执行 <span class="mono">git pull</span> 后重启进程。<br><b>其他方式：</b>也可在 GitHub Releases 下载单文件二进制或 Docker 镜像。`;
+  }
+
+  return `<div class="vcard">
+      <div class="vtop">
+        <svg class="vlogo" aria-hidden="true"><use href="#ico-brand"/></svg>
+        <div>
+          <div class="vname">TaskFlow · 笃行不怠 <span class="tag blue">v${esc(cur)}</span>${info.runtime==='docker'?' <span class="tag gray">Docker 镜像</span>':''}</div>
+          <div class="vsub">${sub}</div>
+        </div>
+      </div>
+      ${grid}
+    </div>
+    <div class="ucard"${has && !upd.error?' style="border-color:var(--brand)"':''}>
+      ${stateHtml}
+      ${cmdHtml}
+      <div class="uacts">${acts}</div>
+      ${sw}
+    </div>
+    <div class="sec-t" style="margin:18px 0 8px">更新方式</div>
+    <div class="hint" style="margin-bottom:0">${how}</div>`;
+}
+async function loadAbout(){
+  try{
+    const info = await apiGet('/api/system/version');
+    state.versionInfo = info;
+    if(state.view === 'setting' && state.subtab === 'about') render();  // 同步刷新页签红点与内容
+    else renderNav();
+  }catch(e){
+    const box = document.getElementById('aboutBox');
+    if(box) box.innerHTML = `<div class="auth-err">${esc(e.message || '加载失败')}</div>`;
+  }
+}
+async function checkUpdate(){
+  if(state.versionChecking) return;
+  state.versionChecking = true; renderAboutNow();
+  try{
+    const res = await apiSend('POST','/api/system/check-update',{});
+    const base = state.versionInfo || {};
+    state.versionInfo = Object.assign({}, base, { update: res });
+    state.versionChecking = false;
+    render();   // 同步刷新页签红点、侧栏红点与内容
+    if(res.error) toast(res.error,'err');
+    else if(res.hasUpdate) toast('发现新版本 v' + String(res.latest || '').replace(/^v/, ''),'ok');
+    else toast('当前已是最新版本','ok');
+  }catch(e){
+    state.versionChecking = false; render();
+    toast(e.message || '检查更新失败','err');
+  }
+}
+async function toggleAutoCheck(on){
+  try{
+    const r = await apiSend('PUT','/api/settings/update',{autoCheck:!!on});
+    if(state.versionInfo) state.versionInfo.autoCheck = r.autoCheck !== false;
+    render();
+    toast('已' + (r.autoCheck ? '开启' : '关闭') + '自动检查更新','ok');
+  }catch(e){
+    if(state.versionInfo) state.versionInfo.autoCheck = !on;
+    renderAboutNow();
+    toast(e.message || '保存失败','err');
+  }
+}
+function openReleases(){
+  const info = state.versionInfo || {};
+  const url = (info.update && info.update.url) || info.releasesUrl || '';
+  if(url) window.open(url,'_blank','noopener');
+}
+function upgradeCmdText(){
+  const info = state.versionInfo || {};
+  const latest = String((info.update && info.update.latest) || '').replace(/^v/,'') || '<版本号>';
+  return `docker pull idea-jk/taskflow:${latest}\ndocker pull ghcr.io/idea-jk/taskflow:${latest}\ndocker compose up -d`;
+}
+function copyUpgradeCmd(){
+  const text = upgradeCmdText();
+  const done = ()=>toast('升级命令已复制','ok');
+  const fallback = ()=>{
+    try{
+      const ta=document.createElement('textarea'); ta.value=text; ta.style.position='fixed'; ta.style.opacity='0';
+      document.body.appendChild(ta); ta.select();
+      const ok=document.execCommand('copy'); ta.remove();
+      ok ? done() : toast('复制失败，请手动复制命令','err');
+    }catch(e){ toast('复制失败，请手动复制命令','err'); }
+  };
+  if(navigator.clipboard && window.isSecureContext){
+    navigator.clipboard.writeText(text).then(done).catch(fallback);
+  } else fallback();
+}
+function ignoreVersion(){
+  const latest = state.versionInfo && state.versionInfo.update && state.versionInfo.update.latest;
+  if(!latest) return;
+  state.ignoredVersion = latest;
+  try{ localStorage.setItem('tf_ignore_version', latest); }catch(e){}
+  render(); // 同步刷新页签红点与内容
+  toast('已忽略 ' + latest + ' 的提示','ok');
+}
+function unignoreVersion(){
+  state.ignoredVersion = '';
+  try{ localStorage.removeItem('tf_ignore_version'); }catch(e){}
+  render();
+  toast('已恢复新版本提醒','ok');
 }
 function accountHtml(){
   const u=state.user;
@@ -2435,6 +2682,7 @@ async function afterLogin(){
   const me=await apiGet('/api/auth/me'); state.user=me.user; state.perms=me.perms||{}; state.dictMap=me.dictMap||{}; showApp();
   state.view='home'; render();                 // 先渲染骨架，保证导航/内容始终可见
   try{ await loadData(); render(); }catch(e){} // 再异步加载数据；失败也不影响已渲染的界面
+  loadVersionInfo();                           // 异步获取版本与新版本提示（失败静默）
   toast('欢迎，'+(state.user.nickname||state.user.username),'ok');
 }
 async function loadPublicAppearance(){ try{ const cfg=await apiGet('/api/appearance/public'); applyAppearance(cfg||APPEARANCE_DEFAULT);
@@ -2448,6 +2696,7 @@ async function doLogout(){
   try{ await apiSend('POST','/api/auth/logout',{}); }catch(e){}
   state.user=null; state.requirements=[]; state.tasks=[]; state.tableCache={}; state.mobDetail=false;
   state.inbox=[]; state.inboxLoaded=false; state.allData=false; state.tlDate=null; state.tlFilter='done';
+  state.versionInfo=null; state.ignoredVersion=''; state.versionChecking=false;
   aiChatHistory=[]; // 退出登录即清空 AI 对话，防止下一位登录者看到历史会话
   // 清空登录/注册表单的账号密码与错误提示，避免残留
   ['loginUser','loginPass','regUser','regNick','regPass','regPass2'].forEach(id=>{ const el=document.getElementById(id); if(el) el.value=''; });
@@ -2742,6 +2991,7 @@ window.addEventListener('resize', () => { if (dpCur) dpPosition(dpCur); });
       state.user=me.user; state.perms=me.perms||{}; state.dictMap=me.dictMap||{}; showApp();
       render();                                  // 先渲染骨架，杜绝空白页
       try{ await loadData(); render(); }catch(e){ } // 数据加载失败不影响界面
+      loadVersionInfo();                         // 版本信息与新版本提示（失败静默）
     }
     else showAuth();
   }catch(e){ showAuth(); }

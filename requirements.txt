@@ -1,6 +1,10 @@
+# TaskFlow 后端依赖（Python 3.11+）
 fastapi==0.115.0
 uvicorn[standard]==0.32.0
 python-multipart==0.0.12
 openpyxl==3.1.5
 httpx==0.28.1
-numpy==2.3.5
+# numpy 仅用于 AI 知识库余弦相似度加速（缺失时 kb.py 自动降级纯 Python）。
+# 2.3.5 只提供到 cp314 的预编译包；Python 3.15 起改用 2.6.0（有 cp315 轮子，要求 Python>=3.12）。
+numpy==2.3.5; python_version < "3.15"
+numpy==2.6.0; python_version >= "3.15"

@@ -979,3 +979,43 @@ html[data-theme="dark"] .dp-pop .p-day.sel:hover { background:var(--brand-d); co
   .inbox-acts button { width: 100%; text-align: center; }
   .sw-row { align-items: flex-start; padding: 12px; }
 }
+
+/* ---------- 设置 · 关于系统（版本查看与检查更新） ---------- */
+.nav-dot { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; background: #ef4444; display: inline-block; flex: none; }
+.tab .tab-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #ef4444; margin-left: 5px; vertical-align: middle; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.vcard { border: 1px solid var(--line); border-radius: 14px; padding: 18px; background: var(--panel); margin-bottom: 16px; }
+.vtop { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.vlogo { width: 56px; height: 56px; flex: none; }
+.vname { font-size: 17px; font-weight: 800; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.vsub { font-size: 12px; color: var(--muted); margin-top: 3px; }
+.vgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+.vcell { background: var(--gray-bg); border-radius: 10px; padding: 9px 11px; min-width: 0; }
+.vcell .k { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+.vcell .v { font-size: 12.5px; font-weight: 700; word-break: break-all; }
+.ucard { border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px 0; background: var(--panel); }
+.ustate { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ustate .ico { width: 26px; height: 26px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; flex: none; }
+.ustate .ico.ok { background: var(--green-bg); color: var(--green); }
+.ustate .ico.new { background: var(--blue-bg); color: var(--brand); }
+.ustate .ico.err { background: var(--red-bg); color: var(--red); }
+.utitle { font-size: 14px; font-weight: 700; }
+.usub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.vnote { font-size: 12px; color: var(--muted); margin: 10px 0 4px; line-height: 1.6; }
+.uacts { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0 4px; }
+.uacts button[disabled] { opacity: .6; cursor: not-allowed; }
+.updlist { margin: 10px 0 0; padding-left: 18px; font-size: 12.5px; line-height: 1.85; color: var(--text); }
+.cmdbox { background: var(--gray-bg); border-radius: 10px; padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px; line-height: 1.9; color: var(--text); white-space: pre-wrap; word-break: break-all; margin: 12px 0 0; }
+.cmdbox .cmt { color: var(--muted); }
+.ufoot { padding: 10px 0 12px; font-size: 11.5px; color: var(--faint); line-height: 1.6; }
+.switch.disabled { opacity: .5; }
+.switch.disabled .slider { cursor: not-allowed; }
+@media (max-width: 900px) {
+  .vgrid { grid-template-columns: 1fr; }
+  .vname { font-size: 16px; }
+  .vlogo { width: 48px; height: 48px; }
+  .uacts button { flex: 1 1 auto; }
+  .ucard { padding: 14px 14px 0; }
+  .vcard { padding: 14px; }
+}
