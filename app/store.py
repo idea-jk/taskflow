@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS requirements (
     planStart TEXT DEFAULT '',
     planEnd TEXT DEFAULT '',
     priority TEXT DEFAULT '中',
-    status TEXT DEFAULT '待办',
+    status TEXT DEFAULT 'todo',
     createdAt INTEGER NOT NULL,
     updatedAt INTEGER NOT NULL,
     attachments TEXT DEFAULT '[]',
@@ -98,7 +98,7 @@ CREATE TABLE IF NOT EXISTS audit (
     detail TEXT DEFAULT '',
     ip TEXT DEFAULT ''
 );
--- 字典表：type ∈ priority / req_status / task_status；code 为业务值，name 为显示名
+-- 字典表：type ∈ priority / req_status / task_status / issue_status；code 为业务值，name 为显示名
 CREATE TABLE IF NOT EXISTS dict (
     id TEXT PRIMARY KEY,
     type TEXT NOT NULL,
@@ -162,7 +162,7 @@ CREATE TABLE IF NOT EXISTS kb_meta (
     value TEXT NOT NULL
 );
 -- 问题：独立板块，可挂在某个任务或子任务下（taskId 指向 tasks.id，空串=未关联）
--- status: open 待处理 / doing 处理中 / closed 已闭环；闭环必填说明，记录闭环人与时间，可重新打开
+-- status: open 待处理 / doing 处理中 / closed 已处理；处理必填说明，记录处理人与时间，可重新打开
 CREATE TABLE IF NOT EXISTS issues (
     id TEXT PRIMARY KEY,
     ownerId TEXT DEFAULT '',
@@ -192,22 +192,39 @@ DEFAULT_DICT = [
     ("priority", "高", "高", 1),
     ("priority", "中", "中", 2),
     ("priority", "低", "低", 3),
-    # 需求状态（4 态）
-    ("req_status", "待办", "待办", 1),
-    ("req_status", "进行中", "进行中", 2),
-    ("req_status", "已完成", "已完成", 3),
-    ("req_status", "已取消", "已取消", 4),
-    # 任务状态（3 态）：code 保持英文，name 为中文显示
+    # 需求状态（4 态）：code 为英文，name 为中文显示
+    ("req_status", "todo", "待办", 1),
+    ("req_status", "doing", "进行中", 2),
+    ("req_status", "done", "已完成", 3),
+    ("req_status", "cancelled", "已取消", 4),
+    # 任务状态（3 态）：code 为英文，name 为中文显示
     ("task_status", "todo", "待开始", 1),
     ("task_status", "doing", "进行中", 2),
     ("task_status", "done", "已完成", 3),
+    # 问题状态（3 态）：code 为英文，name 为中文显示
+    ("issue_status", "open", "待处理", 1),
+    ("issue_status", "doing", "处理中", 2),
+    ("issue_status", "closed", "已处理", 3),
 ]
+
+# 需求状态老库中文字段值 → 英文 code（启动迁移与备份/Excel 导入共用）
+REQ_STATUS_CN_TO_CODE = {
+    "待办": "todo", "进行中": "doing", "已完成": "done", "已取消": "cancelled",
+}
+
+
+def normalize_req_status(val, default="todo"):
+    """把需求状态归一为英文 code；已是英文 code 或未知值原样返回。"""
+    s = str(val or "").strip()
+    if not s:
+        return default
+    return REQ_STATUS_CN_TO_CODE.get(s, s)
 
 # 细粒度权限矩阵：module -> action -> allowed
 # home: 看板/统计/数据范围(viewAll)/导出
 # req:  查看/新建/编辑/删除/取消/转任务/导出
 # task: 查看/新建/编辑/删除/开始/完成/导出
-# issue: 查看/新建/编辑/闭环/删除（闭环单独一项，可只给负责人）
+# issue: 查看/新建/编辑/处理/删除（处理单独一项，可只给负责人）
 # setting: 查看/账户/权限/备份/迁移/审计/外观/安全
 DEFAULT_PERMISSIONS = {
     "admin": {
@@ -228,7 +245,7 @@ DEFAULT_PERMISSIONS = {
                 "cancel": True, "toTask": True, "export": True},
         "task": {"view": True, "create": True, "edit": True, "delete": True,
                  "start": True, "complete": True, "export": True},
-        # 成员默认可闭环，删除仅管理员（更贴合“谁处理谁闭环”的使用习惯）
+        # 成员默认可处理，删除仅管理员（更贴合“谁处理谁负责”的使用习惯）
         "issue": {"view": True, "create": True, "edit": True, "close": True, "delete": False},
         "inbox": {"view": True, "create": True, "edit": True, "delete": True},
         "setting": {"view": True, "account": True, "perm": False, "backup": False,
@@ -368,6 +385,7 @@ class Store:
         # 幂等迁移：老数据补齐新结构
         self._migrate_attachments()
         self._migrate_dict()
+        self._migrate_status_codes()
         self._migrate_permissions()
         self._migrate_file_meta()
 
@@ -429,6 +447,48 @@ class Store:
                         "INSERT OR IGNORE INTO dict (id,type,code,name,sortOrder) VALUES (?,?,?,?,?)",
                         (did, dtype, code, name, sort))
                 self.conn.commit()
+
+    def _migrate_status_codes(self, force=False):
+        """老库需求状态中文字段值 → 英文 code，同步字典 code，并补齐问题状态字典（幂等）。"""
+        if not force and self.get_setting("statusCodeMigrated"):
+            return
+        with self._lock:
+            # 1) 需求表状态归一（只改中文旧值，英文 code 不受影响）
+            for cn, code in REQ_STATUS_CN_TO_CODE.items():
+                self.conn.execute(
+                    "UPDATE requirements SET status=? WHERE status=?", (code, cn))
+            # 2) 字典表 req_status：中文 code → 英文 code，保留用户自定义 name / sortOrder
+            rows = self.conn.execute(
+                "SELECT id, code, name, sortOrder FROM dict WHERE type='req_status'"
+            ).fetchall()
+            for r in rows:
+                code = REQ_STATUS_CN_TO_CODE.get(r["code"])
+                if not code:
+                    continue
+                exists = self.conn.execute(
+                    "SELECT 1 FROM dict WHERE type='req_status' AND code=?", (code,)).fetchone()
+                if not exists:
+                    did = hashlib.md5(("dict|req_status|%s" % code).encode()).hexdigest()
+                    self.conn.execute(
+                        "INSERT INTO dict (id,type,code,name,sortOrder) VALUES (?,?,?,?,?)",
+                        (did, "req_status", code, r["name"], r["sortOrder"]))
+                elif force:
+                    # 备份恢复：以备份中的显示名和排序为准
+                    self.conn.execute(
+                        "UPDATE dict SET name=?, sortOrder=? WHERE type='req_status' AND code=?",
+                        (r["name"], r["sortOrder"], code))
+                self.conn.execute(
+                    "DELETE FROM dict WHERE type='req_status' AND code=?", (r["code"],))
+            # 3) 补齐问题状态字典（老库已有 dict 行但仍需新增 issue_status）
+            for dtype, code, name, sort in DEFAULT_DICT:
+                if dtype != "issue_status":
+                    continue
+                did = hashlib.md5(("dict|%s|%s" % (dtype, code)).encode()).hexdigest()
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO dict (id,type,code,name,sortOrder) VALUES (?,?,?,?,?)",
+                    (did, dtype, code, name, sort))
+            self.conn.commit()
+        self.set_setting("statusCodeMigrated", True)
 
     def get_dicts(self, dtype=None):
         with self._lock:
@@ -651,6 +711,26 @@ class Store:
         self.conn.close()
 
     # ---------- 需求 ----------
+    def find_by_title(self, kind, title, owner_id=None, all_data=False, exclude_id=None):
+        """按标题查找未删除的需求/任务（用于标题判重），与列表相同的 owner 范围口径。"""
+        title = (title or "").strip()
+        if not title:
+            return None
+        table = "requirements" if kind == "req" else "tasks"
+        sql = "SELECT * FROM %s WHERE deleted=0 AND title=?" % table
+        args = [title]
+        if not all_data and owner_id is not None:
+            sql += " AND (ownerId=? OR ownerId='')"
+            args.append(owner_id)
+        if exclude_id:
+            sql += " AND id!=?"
+            args.append(exclude_id)
+        with self._lock:
+            row = self.conn.execute(sql, args).fetchone()
+        if not row:
+            return None
+        return self._row_to_req(row) if kind == "req" else self._row_to_task(row)
+
     def list_requirements(self, owner_id=None, all_data=False):
         with self._lock:
             if all_data:
@@ -689,7 +769,7 @@ class Store:
                 (data["id"], data.get("ownerId", ""), data.get("title", ""),
                  data.get("content", ""), data.get("planStart", ""),
                  data.get("planEnd", ""), data.get("priority", "中"),
-                 data.get("status", "待办"), data.get("createdAt", 0),
+                 normalize_req_status(data.get("status")), data.get("createdAt", 0),
                  data.get("updatedAt", 0), json.dumps(atts, ensure_ascii=False),
                  json.dumps(hist, ensure_ascii=False), deleted))
             self.conn.commit()

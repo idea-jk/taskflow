@@ -11,7 +11,8 @@ REQ_HEADER_MAP = {
     "计划结束": "planEnd", "预计结束": "planEnd", "planEnd": "planEnd",
 }
 
-REQ_STATUS_SET = ("待办", "进行中", "已完成", "已取消")
+REQ_STATUS_MAP = {"待办": "todo", "进行中": "doing", "已完成": "done", "已取消": "cancelled",
+                  "todo": "todo", "doing": "doing", "done": "done", "cancelled": "cancelled"}
 REQ_PRIORITY_SET = ("高", "中", "低")
 
 
@@ -35,7 +36,7 @@ def rows_to_requirements(rows, header):
         if not item.get("title"):
             continue
         st = item.get("status", "")
-        item["status"] = st if st in REQ_STATUS_SET else "待办"
+        item["status"] = REQ_STATUS_MAP.get(st, "todo")
         pr = item.get("priority", "")
         item["priority"] = pr if pr in REQ_PRIORITY_SET else "中"
         item["planStart"] = str(item.get("planStart", ""))[:10]

@@ -4,6 +4,7 @@ import hashlib
 import logging
 import os
 import platform
+import math
 import re
 import secrets
 import sys
@@ -256,7 +257,7 @@ class Requirement(BaseModel):
     planStart: str = ""
     planEnd: str = ""
     priority: str = "中"
-    status: str = "待办"
+    status: str = "todo"
     createdAt: int = 0
     updatedAt: int = 0
     attachments: List[Attachment] = []
@@ -291,7 +292,7 @@ class Task(BaseModel):
 
 
 class Issue(BaseModel):
-    """问题：独立板块，可挂在某个任务或子任务下；闭环信息只由闭环/重开接口写入。"""
+    """问题：独立板块，可挂在某个任务或子任务下；处理信息只由处理/重开接口写入。"""
     id: str = ""
     ownerId: str = ""
     title: str
@@ -736,6 +737,19 @@ async def admin_create_user(req: CreateUserReq, request: Request, admin=Depends(
     return {"ok": True, "user": _safe_user(user)}
 
 
+@app.get("/api/users/names")
+async def list_user_names(user=Depends(get_current_user)):
+    """供问题「处理人」等下拉选择：仅返回启用成员的昵称/用户名，不含会话等敏感信息。"""
+    out = []
+    for u in store.list_users():
+        if u.get("status") != "active":
+            continue
+        name = (u.get("nickname") or u.get("username") or "").strip()
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
 @app.put("/api/users/{uid}")
 async def update_user_status(uid: str, request: Request,
                              role: str = Form(None), status: str = Form(None),
@@ -804,7 +818,7 @@ async def get_dict_map(user=Depends(get_current_user)):
 @app.put("/api/dicts/{dtype}/{code}")
 async def put_dict_item(dtype: str, code: str, payload: dict, request: Request,
                         admin=Depends(require_admin)):
-    if dtype not in ("priority", "req_status", "task_status"):
+    if dtype not in ("priority", "req_status", "task_status", "issue_status"):
         raise HTTPException(status_code=400, detail="字典类型非法")
     store.set_dict_item(dtype, code, str(payload.get("name", "")), int(payload.get("sortOrder", 0)))
     audit(request, admin, "edit_dict", "调整字典 %s/%s" % (dtype, code))
@@ -1066,6 +1080,7 @@ async def create_requirement(req: Requirement, request: Request, user=Depends(ge
     if not data["createdAt"]:
         data["createdAt"] = now_ms()
     data["updatedAt"] = now_ms()
+    _ensure_unique_title("req", data, request, user)
     store.save_requirement(data)
     audit(request, user, "create_req", "新建需求「%s」" % data.get("title", ""))
     return data
@@ -1085,6 +1100,7 @@ async def update_requirement(rid: str, req: Requirement, request: Request, user=
     data["createdAt"] = old.get("createdAt", now_ms())
     data["updatedAt"] = now_ms()
     data["history"] = merge_history(old.get("history"), data.get("history"))  # O1
+    _ensure_unique_title("req", data, request, user, exclude_id=rid)
     store.save_requirement(data)
     return data
 
@@ -1111,8 +1127,15 @@ async def req_to_task(rid: str, request: Request, user=Depends(get_current_user)
     if not r:
         raise HTTPException(status_code=404, detail="需求不存在")
     _require_owner(user, r.get("ownerId", ""), "需求")
-    tid = A.new_id()
     _title = (r.get("title", "").strip() or "由需求生成的任务")
+    # 已存在同名任务时：若已关联本需求则直接复用跳转，避免重复转任务产生重名
+    owner, all_data = _scope(request, user)
+    dup = store.find_by_title("task", _title, owner if not all_data else None, all_data=all_data)
+    if dup:
+        if dup.get("requirementId") == rid:
+            return dup
+        raise HTTPException(status_code=400, detail="任务标题已存在，请勿重复创建")
+    tid = A.new_id()
     _content = r.get("content", "")
     task = {
         "id": tid, "ownerId": r.get("ownerId", "") or user["id"],
@@ -1133,8 +1156,8 @@ async def req_to_task(rid: str, request: Request, user=Depends(get_current_user)
     hist.append({"time": now_ms(), "action": "转为任务", "detail": "生成任务「%s」" % task["title"]})
     r["history"] = hist
     r["updatedAt"] = now_ms()
-    if r.get("status") == "待办":
-        r["status"] = "进行中"
+    if r.get("status") == "todo":
+        r["status"] = "doing"
     store.save_requirement(r)
     audit(request, user, "req_to_task", "需求「%s」转为任务" % r.get("title", ""))
     return task  # 前端可直接跳转到任务并选中
@@ -1151,7 +1174,7 @@ async def cancel_requirement(rid: str, req: Requirement, request: Request,
         raise HTTPException(status_code=403, detail="无权修改他人数据")
     data = req.model_dump()
     data["id"] = rid
-    data["status"] = "已取消"
+    data["status"] = "cancelled"
     data["ownerId"] = old.get("ownerId", "") or user["id"]
     data["createdAt"] = old.get("createdAt", now_ms())
     data["updatedAt"] = now_ms()
@@ -1212,6 +1235,8 @@ async def create_task(t: Task, request: Request, user=Depends(get_current_user))
     # 未传标签时从标题+内容自动提取；传 [] 表示用户清空标签（不显示）
     data["tags"] = (extract_tags(data.get("title", "") + " " + data.get("content", ""))
                     if data.get("tags") is None else norm_tags(data["tags"]))
+    _ensure_unique_title("task", data, request, user)
+    _check_task_hours(data)
     _check_task_parent(data, user)
     _sync_task_status(data)
     store.save_task(data)
@@ -1236,8 +1261,10 @@ async def update_task(tid: str, t: Task, request: Request, user=Depends(get_curr
     data["tags"] = (norm_tags(old.get("tags", [])) if data.get("tags") is None
                     else norm_tags(data["tags"]))
     # 子任务挂靠校验：防环、父任务存在性与归属一致；仅改挂时校验时间范围，存量编辑不阻断
+    _ensure_unique_title("task", data, request, user, exclude_id=tid)
+    _check_task_hours(data)
     _check_task_parent(data, user, tid=tid, old_parent_id=old.get("parentId"))
-    _sync_task_status(data)
+    _sync_task_status(data, old)
     store.save_task(data)
     _maybe_autocomplete_req(data.get("requirementId", ""))
     return data
@@ -1276,11 +1303,13 @@ async def complete_task(tid: str, t: Task, request: Request, user=Depends(get_cu
     data = t.model_dump()
     data["id"] = tid
     data["status"] = "done"
+    data["completedAt"] = now_ms()  # 服务端权威完成时间，避免调用方漏传
     data["ownerId"] = old.get("ownerId", "") or user["id"]
     data["createdAt"] = old.get("createdAt", now_ms())
     data["updatedAt"] = now_ms()
     data["history"] = merge_history(old.get("history"), data.get("history"))  # O1
     data["tags"] = norm_tags(old.get("tags", [])) if data.get("tags") is None else norm_tags(data["tags"])
+    _check_task_hours(data, actual=True)
     _sync_task_status(data)
     store.save_task(data)
     _maybe_autocomplete_req(data.get("requirementId", ""))
@@ -1288,24 +1317,74 @@ async def complete_task(tid: str, t: Task, request: Request, user=Depends(get_cu
     return data
 
 
-def _sync_task_status(data):
+def _valid_iso_date(s):
+    try:
+        return datetime.date.fromisoformat(str(s or "")[:10])
+    except Exception:
+        return None
+
+
+def _ensure_unique_title(kind, data, request, user, exclude_id=None):
+    """需求/任务标题判重：只比未删除的同类型数据，范围与「查看全部数据」一致。"""
+    owner, all_data = _scope(request, user)
+    dup = store.find_by_title(kind, data.get("title", ""), owner if not all_data else None,
+                              all_data=all_data, exclude_id=exclude_id)
+    if dup:
+        label = "需求" if kind == "req" else "任务"
+        raise HTTPException(status_code=400, detail="%s标题已存在，请勿重复创建" % label)
+
+
+def _check_task_hours(data, actual=False):
+    """工时与日期校验：预计 ≥0.5h、实际 ≥0.1h，均不超过对应起止天数 × 24h。"""
+    s_key, e_key = ("actualStart", "actualEnd") if actual else ("planStart", "planEnd")
+    h_key = "actualHours" if actual else "estHours"
+    label = "实际" if actual else "计划"
+    d1, d2 = _valid_iso_date(data.get(s_key)), _valid_iso_date(data.get(e_key))
+    if not d1 or not d2:
+        raise HTTPException(status_code=400, detail="请填写%s开始日期和结束日期" % label)
+    if d2 < d1:
+        raise HTTPException(status_code=400, detail="%s结束不能早于%s开始" % (label, label))
+    days = (d2 - d1).days + 1
+    hlabel = "实际工时" if actual else "预计工时"
+    try:
+        hours = float(data.get(h_key) or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="%s必须是有效数字" % hlabel)
+    if not math.isfinite(hours):
+        raise HTTPException(status_code=400, detail="%s必须是有效数字" % hlabel)
+    min_h = 0.1 if actual else 0.5
+    if hours < min_h:
+        raise HTTPException(status_code=400, detail="%s不能小于 %s 小时" % (hlabel, min_h))
+    if hours > days * 24:
+        raise HTTPException(
+            status_code=400,
+            detail="%s不能超过 %d 天的上限 %d 小时（%s起止天数 × 24h）"
+                   % (hlabel, days, days * 24, label))
+
+
+def _sync_task_status(data, old=None):
     if data.get("status") == "done":
         data["progress"] = 100
+        if not data.get("completedAt"):
+            data["completedAt"] = now_ms()
+    elif old and old.get("status") == "done":
+        # 从「已完成」改回未完成时清空完成时间，避免再次完成被误判为「重新完成」
+        data["completedAt"] = 0
 
 
 def _maybe_autocomplete_req(req_id):
-    """关联任务全部完成时自动把需求置为已完成（默认开启）。已完成需求保持不变。"""
+    """关联任务全部完成时自动把需求置为已完成（默认开启）。已完成 / 已取消需求保持不变。"""
     if not req_id:
         return
     sec = store.get_setting("security", {}) or {}
     if not sec.get("autoCompleteReq", True):
         return
     r = store.get_requirement(req_id)
-    if not r or r.get("status") == "已完成":
+    if not r or r.get("status") in ("done", "cancelled"):
         return
     subs = [t for t in store.list_tasks(all_data=True) if t.get("requirementId") == req_id]
     if subs and all(t.get("status") == "done" for t in subs):
-        r["status"] = "已完成"
+        r["status"] = "done"
         r["updatedAt"] = now_ms()
         r.setdefault("history", []).append(
             {"time": now_ms(), "action": "自动完成", "detail": "关联任务全部完成，需求自动置为已完成"})
@@ -1344,7 +1423,7 @@ async def task_descendants(tid: str, user=Depends(get_current_user)):
     return store.list_descendants(tid)
 
 
-# ================= 问题（独立板块 + 可关联任务/子任务 + 闭环） =================
+# ================= 问题（独立板块 + 可关联任务/子任务 + 处理） =================
 ISSUE_SEVERITIES = ("致命", "严重", "一般", "轻微")
 
 
@@ -1380,7 +1459,7 @@ async def create_issue(it: Issue, request: Request, user=Depends(get_current_use
         data["severity"] = "一般"
     _issue_task_or_400(data.get("taskId"), user)
     data["ownerId"] = user["id"]
-    # 新建一律「待处理」：闭环 / 重开只能走专用接口，保证必填说明与闭环人留痕
+    # 新建一律「待处理」：处理 / 重开只能走专用接口，保证必填说明与处理人留痕
     data["status"] = "open"
     data["resolvedBy"] = ""
     data["resolvedAt"] = 0
@@ -1414,7 +1493,7 @@ async def update_issue(iid: str, it: Issue, request: Request, user=Depends(get_c
     if data.get("severity") not in ISSUE_SEVERITIES:
         data["severity"] = old.get("severity") or "一般"
     _issue_task_or_400(data.get("taskId"), user)
-    # 服务端权威字段：编辑接口不允许改闭环状态 / 闭环信息 / 附件（闭环走 /close /reopen）
+    # 服务端权威字段：编辑接口不允许改解决状态 / 处理信息 / 附件（处理走 /close /reopen）
     data["ownerId"] = old.get("ownerId", "") or user["id"]
     data["status"] = old.get("status", "open")
     data["resolvedBy"] = old.get("resolvedBy", "")
@@ -1444,14 +1523,14 @@ async def delete_issue(iid: str, request: Request, user=Depends(get_current_user
 @app.post("/api/issues/{iid}/close")
 async def close_issue(iid: str, payload: IssueCloseReq, request: Request,
                       user=Depends(get_current_user)):
-    """闭环：解决说明必填，记录闭环人与时间；已闭环不可重复闭环。"""
+    """标记已处理：解决说明必填，记录处理人与时间；已处理不可重复处理。"""
     need_perm(user, "issue", "close")
     old = store.get_issue(iid)
     if not old:
         raise HTTPException(status_code=404, detail="问题不存在")
     _require_owner(user, old.get("ownerId", ""), "问题")
     if old.get("status") == "closed":
-        raise HTTPException(status_code=400, detail="该问题已闭环")
+        raise HTTPException(status_code=400, detail="该问题已处理")
     note = (payload.note or "").strip()
     if len(note) < 2:
         raise HTTPException(status_code=400, detail="请填写解决说明（至少 2 个字）")
@@ -1461,23 +1540,23 @@ async def close_issue(iid: str, payload: IssueCloseReq, request: Request,
                 resolvedBy=user.get("nickname") or user.get("username") or "",
                 resolvedAt=now, updatedAt=now)
     hist = list(old.get("history") or [])
-    hist.append({"time": now, "action": "闭环", "detail": "解决说明：%s" % note})
+    hist.append({"time": now, "action": "处理", "detail": "解决说明：%s" % note})
     data["history"] = hist
     store.save_issue(data)
-    audit(request, user, "close_issue", "闭环问题「%s」" % old.get("title", ""))
+    audit(request, user, "close_issue", "处理问题「%s」" % old.get("title", ""))
     return data
 
 
 @app.post("/api/issues/{iid}/reopen")
 async def reopen_issue(iid: str, request: Request, user=Depends(get_current_user)):
-    """重新打开：已闭环 → 待处理，清空闭环信息（历史保留），重开次数 +1。"""
+    """重新打开：已处理 → 待处理，清空处理信息（历史保留），重开次数 +1。"""
     need_perm(user, "issue", "close")
     old = store.get_issue(iid)
     if not old:
         raise HTTPException(status_code=404, detail="问题不存在")
     _require_owner(user, old.get("ownerId", ""), "问题")
     if old.get("status") != "closed":
-        raise HTTPException(status_code=400, detail="只有已闭环的问题可以重新打开")
+        raise HTTPException(status_code=400, detail="只有已处理的问题可以重新打开")
     data = dict(old)
     now = now_ms()
     data.update(status="open", closeNote="", resolvedBy="", resolvedAt=0,
@@ -1528,6 +1607,7 @@ async def apply_task_issues(payload: IssueTaskApply, request: Request,
         it = store.get_issue(iid)
         if not it or it.get("taskId") != task["id"]:
             continue
+        _require_owner(user, it.get("ownerId", ""), "问题")
         it["taskId"] = ""
         it["updatedAt"] = now
         it.setdefault("history", []).append(
@@ -1723,7 +1803,7 @@ async def import_excel(request: Request, file: UploadFile = File(...),
                "content": item.get("content", ""),
                "planStart": item.get("planStart", ""),
                "planEnd": item.get("planEnd", ""),
-               "priority": item.get("priority", "中"), "status": item.get("status", "待办"),
+               "priority": item.get("priority", "中"), "status": item.get("status", "todo"),
                "createdAt": now_ms(), "updatedAt": now_ms(),
                "history": [{"time": now_ms(), "action": "Excel导入",
                             "detail": "从 Excel 迁移导入为需求"}]}

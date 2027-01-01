@@ -10,7 +10,7 @@ import os
 import re
 import sys
 
-APP_VERSION = "0.0.6"
+APP_VERSION = "0.0.7"
 
 REPO = "idea-jk/taskflow"
 RELEASES_URL = "https://github.com/%s/releases" % REPO

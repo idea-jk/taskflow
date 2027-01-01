@@ -290,8 +290,9 @@ async def ai_chat(payload: dict, request: Request):
 
 
 # ================= 智能查询 =================
-STATUS_MAP_REQ = {"待办": "待办", "进行中": "进行中", "已完成": "已完成", "已取消": "已取消",
-                  "todo": "待办", "doing": "进行中", "done": "已完成", "cancel": "已取消"}
+STATUS_MAP_REQ = {"todo": "待办", "doing": "进行中", "done": "已完成", "cancelled": "已取消",
+                  "待办": "待办", "进行中": "进行中", "已完成": "已完成", "已取消": "已取消",
+                  "cancel": "已取消"}
 STATUS_MAP_TASK = {"待开始": "todo", "进行中": "doing", "已完成": "done",
                    "todo": "todo", "doing": "doing", "done": "done"}
 

@@ -375,6 +375,8 @@ def restore_snapshot(store, backup_dir, snapshot_id, mode="replace"):
             # 恢复字典与权限（仅当有快照数据时）
             if dict_rows:
                 store.restore_dict(dict_rows)
+                # 老备份里的中文需求状态字典 code 恢复后归一为英文，并补齐问题状态字典
+                store._migrate_status_codes(force=True)
             if perm_rows:
                 matrix = {}
                 for pr in perm_rows:

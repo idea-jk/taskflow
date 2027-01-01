@@ -1005,14 +1005,15 @@ html[data-theme="dark"] .dp-pop .p-day.sel:hover { background:var(--brand-d); co
 }
 
 /* ---------- 列表分页（需求 / 任务 / 灵感） ---------- */
-.pager { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; margin-top: 10px;
-  padding-top: 9px; border-top: 1px dashed var(--line); font-size: 12px; color: var(--muted); }
+.pager { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; margin-top: 10px;
+  padding-top: 9px; border-top: 1px dashed var(--line); font-size: 11.5px; color: var(--muted); }
 .pager-info { white-space: nowrap; }
-.pager-size { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-.pager-size select { padding: 3px 6px; border: 1px solid var(--line); border-radius: 7px;
-  background: var(--panel); color: var(--text); font-size: 12px; font-family: inherit; }
-.pager-btns { display: flex; gap: 6px; margin-left: auto; }
-.pager-btns .ghost2.sm { padding: 5px 10px; }
+.pager-size { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.pager-size select { padding: 2px 4px; border: 1px solid var(--line); border-radius: 7px;
+  background: var(--panel); color: var(--text); font-size: 11.5px; font-family: inherit; }
+.pager-btns { display: inline-flex; gap: 4px; margin-left: 2px; flex: none; }
+.pager-btns .ghost2.sm { padding: 3px 7px; font-size: 11.5px; }
+@media (max-width: 420px) { .pager { flex-wrap: wrap; } }
 .pager-btns button[disabled] { opacity: .45; cursor: not-allowed; }
 
 /* ---------- 标签输入：移动端软键盘无回车键时点「添加」 ---------- */
@@ -1044,7 +1045,7 @@ html[data-theme="dark"] .dp-pop .p-day.sel:hover { background:var(--brand-d); co
 .issue-toolbar .ghost2.sm { padding: 6px 10px; }
 
 .issue-list { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; box-shadow: var(--shadow); }
-.issue-row { display: grid; grid-template-columns: 58px minmax(0, 1fr) 190px 68px 168px; gap: 10px; align-items: center;
+.issue-row { display: grid; grid-template-columns: 58px minmax(0, 1fr) 190px 68px 200px; gap: 10px; align-items: center;
   padding: 10px 12px; border-bottom: 1px solid var(--line2); }
 .issue-row:last-child { border-bottom: none; }
 .issue-row:hover { background: var(--gray-bg); }
@@ -1055,8 +1056,8 @@ html[data-theme="dark"] .issue-row:hover { background: var(--line2); }
 .itask { display: block; font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .itask small { display: block; font-size: 11px; color: var(--faint); font-weight: 400; }
 .itask.none { color: var(--faint); font-size: 12px; }
-.ir-ops { display: flex; justify-content: flex-end; gap: 5px; flex-wrap: wrap; }
-.ir-ops .ghost2.sm, .ir-ops .primary.sm { padding: 4px 9px; font-size: 11.5px; border-radius: 8px; white-space: nowrap; }
+.ir-ops { display: flex; justify-content: flex-end; gap: 5px; flex-wrap: nowrap; }
+.ir-ops .ghost2.sm, .ir-ops .primary.sm { padding: 4px 8px; font-size: 11.5px; border-radius: 8px; white-space: nowrap; flex: none; }
 
 /* 问题弹窗里的历史 */
 .ihist-t { font-size: 12px; font-weight: 700; color: var(--muted); margin: 4px 0 4px; }
@@ -1140,3 +1141,25 @@ html[data-theme="dark"] .issue-row:hover { background: var(--line2); }
   .ifl-search { flex: 1 1 100%; }
   .tifold-tip { display: none; }
 }
+
+/* ---------- 标题判重提示 ---------- */
+.dup-tip { font-size: 11.5px; color: var(--red); font-weight: 600; margin: -6px 0 10px; line-height: 1.5; }
+.dup-tip:empty { display: none; }
+.mbody input[type=text].err { border-color: var(--red); background: var(--red-bg); }
+
+/* ---------- 问题处理人：可搜索下拉 ---------- */
+.asg-combo { position: relative; margin-top: 4px; }
+.mbody input.asg-in { width: 100%; padding: 9px 28px 9px 11px; border: 1px solid #d1d5db; border-radius: 10px;
+  font-family: inherit; font-size: 14px; font-weight: 400; color: var(--text); background: var(--panel); }
+.mbody input.asg-in:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-l); }
+.asg-ico { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); color: var(--faint);
+  font-size: 10px; pointer-events: none; }
+.asg-pop { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 30; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 28px rgba(15,23,42,.16);
+  max-height: 190px; overflow: auto; padding: 4px; }
+.asg-pop:empty { display: none; }
+.asg-opt { display: flex; align-items: center; gap: 6px; padding: 7px 9px; border-radius: 7px;
+  font-size: 12.5px; font-weight: 600; color: var(--text); cursor: pointer; }
+.asg-opt:hover, .asg-opt.sel { background: var(--brand-l); color: var(--brand); }
+.asg-opt small { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--faint); }
+.asg-empty { font-size: 12px; color: var(--faint); text-align: center; padding: 8px 10px; }

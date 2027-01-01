@@ -25,6 +25,7 @@ FILL_RED = PatternFill("solid", fgColor="FEE2E2")
 FILL_AMBER = PatternFill("solid", fgColor="FEF3C7")
 
 TASK_STATUS_CN = {"todo": "待开始", "doing": "进行中", "done": "已完成"}
+REQ_STATUS_CN = {"todo": "待办", "doing": "进行中", "done": "已完成", "cancelled": "已取消"}
 
 # 列定义：key 对应 row 的字段，type 决定样式（前端与 Excel 共用）
 SCHEMAS = {
@@ -122,7 +123,7 @@ def build_table(view, reqs, tasks):
             pct = round(done / len(sub) * 100) if sub else 0
             rows.append({
                 "title": r.get("title", ""), "priority": r.get("priority", "中"),
-                "status": r.get("status", "待办"), "planEnd": r.get("planEnd", "") or "—",
+                "status": REQ_STATUS_CN.get(r.get("status"), r.get("status") or "待办"), "planEnd": r.get("planEnd", "") or "—",
                 "taskCount": len(sub), "doneCount": done, "pct": "%d%%" % pct,
                 "estHours": "%.1fh" % sum(float(t.get("estHours") or 0) for t in sub),
                 "actualHours": "%.1fh" % sum(float(t.get("actualHours") or 0) for t in sub),
@@ -135,7 +136,7 @@ def build_table(view, reqs, tasks):
             pct = round(done / len(sub) * 100) if sub else 0
             rows.append({
                 "no": i, "title": r.get("title", ""), "priority": r.get("priority", "中"),
-                "status": r.get("status", "待办"), "planStart": r.get("planStart", "") or "—",
+                "status": REQ_STATUS_CN.get(r.get("status"), r.get("status") or "待办"), "planStart": r.get("planStart", "") or "—",
                 "planEnd": r.get("planEnd", "") or "—", "taskCount": len(sub),
                 "doneCount": done, "pct": "%d%%" % pct, "createdAt": _dt(r.get("createdAt")),
                 "_reqId": r.get("id"),
@@ -160,7 +161,7 @@ def build_table(view, reqs, tasks):
             rows.append({
                 "no": no, "title": t.get("title", ""),
                 "reqTitle": req.get("title", "") if req else "—",
-                "reqStatus": (req.get("status", "待办") if req else "—"),
+                "reqStatus": (REQ_STATUS_CN.get(req.get("status"), req.get("status") or "待办") if req else "—"),
                 "status": TASK_STATUS_CN.get(t.get("status"), t.get("status", "")),
                 "overdue": "是" if is_overdue(t) else "否",
                 "planStart": t.get("planStart", "") or "—",
@@ -203,7 +204,7 @@ def _fill_for_cell(col, val, row):
             return FILL_GREEN
         if val in ("进行中", "doing"):
             return FILL_BLUE
-        if val in ("已取消",):
+        if val in ("已取消", "cancelled"):
             return FILL_AMBER
         return FILL_GRAY
     return None

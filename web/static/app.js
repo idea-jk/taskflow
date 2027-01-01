@@ -147,6 +147,7 @@ async function _handle(res) {
   return res;
 }
 async function apiGet(path) { return _handle(await fetch(path, { credentials: 'same-origin' })); }
+const ALL_Q = () => state.allData ? '?all=1' : '';
 async function apiSend(method, path, body) {
   return _handle(await fetch(path, { method, credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }));
@@ -155,7 +156,7 @@ async function apiDelete(path) { return _handle(await fetch(path, { method: 'DEL
 async function apiForm(path, fd) { return _handle(await fetch(path, { method: 'POST', credentials: 'same-origin', body: fd })); }
 
 /* ================= 全局状态 ================= */
-const state = { view: 'home', subtab: 'account', requirements: [], tasks: [], issues: [], issuesLoaded: false, inbox: [], inboxLoaded: false, tlDate: null, tlFilter: 'done',
+const state = { view: 'home', subtab: 'account', requirements: [], tasks: [], issues: [], issuesLoaded: false, assigneeNames: [], inbox: [], inboxLoaded: false, tlDate: null, tlFilter: 'done',
   selectedReq: null, selectedTask: null, user: null, perms: {},
   allData: false, viewMode: { home: 'card', req: 'card', task: 'card' }, tableCache: {},
   dictMap: {}, // 字典：{type:{code:name}}，用于把 code 转成显示名
@@ -167,8 +168,8 @@ const state = { view: 'home', subtab: 'account', requirements: [], tasks: [], is
   taskDraft: { title:'', content:'', dateFrom:'', dateTo:'', status:'' },
   // 系统版本与更新检查（设置 → 关于系统）
   versionInfo: null, versionChecking: false, ignoredVersion: '',
-  // 问题板块：筛选条件（status 可为 ''(全部) / open(未闭环) / open / doing / closed；taskId 为 '__none__' 表示未关联）
-  issueFilters: { status: '', severity: '', taskId: '', kw: '' },
+  // 问题板块：筛选条件（status 可为 ''(全部) / open(未处理) / open / doing / closed；taskId 为 '__none__' 表示未关联）
+  issueFilters: { status: '', severity: '', taskId: '', assignee: '', kw: '' },
   // 任务弹窗「关联问题」小节的临时选择（sel=已勾选已有问题 id，news=待创建的新问题）
   tIssue: null,
   // 列表分页：需求/任务/问题/灵感各自页号，每页条数 10/20/50（默认 10，记忆到本地）
@@ -189,12 +190,14 @@ async function loadData() {
   // 单个接口因权限不足(403)失败时留空，不影响其它模块；401 登录失效仍继续抛出
   const safe = (path) => apiGet(path).catch((e) => { if (e && e.status === 403) return []; throw e; });
   const canIssue = can('issue','view');
-  const [reqs, tasks, issues] = await Promise.all([
+  const [reqs, tasks, issues, names] = await Promise.all([
     safe('/api/requirements' + q), safe('/api/tasks' + q),
-    canIssue ? safe('/api/issues' + q) : Promise.resolve([]) ]);
+    canIssue ? safe('/api/issues' + q) : Promise.resolve([]),
+    safe('/api/users/names') ]);
   state.requirements = Array.isArray(reqs) ? reqs : [];
   state.tasks = Array.isArray(tasks) ? tasks : [];
   state.issues = Array.isArray(issues) ? issues : [];
+  state.assigneeNames = Array.isArray(names) ? names : [];
   state.issuesLoaded = true;
   state.tableCache = {};
 }
@@ -212,7 +215,7 @@ function historyHtml(list) {
   if (!list || !list.length) return '<div class="empty" style="padding:12px">暂无操作记录</div>';
   return `<div class="history">${list.slice().sort((a,b)=>b.time-a.time).map(h => `
     <div class="hist-item"><div class="hist-time">${fmtFull(h.time)}</div>
-    <div class="hist-action">${esc(h.action)}</div>
+    <div class="hist-action">${esc(h.action==='闭环'?'处理':h.action)}</div>
     <div class="hist-detail">${esc(h.detail||'')}</div></div>`).join('')}</div>`;
 }
 // 增量追加操作记录：只动 history 字段，绝不整体 PUT 对象（避免父对象附件被旧 state 覆盖）
@@ -233,7 +236,10 @@ async function pushReqHistory(reqId, action, detail) {
   if (r) { r.history = r.history || []; r.history.push({ time: now, action, detail }); r.updatedAt = now; }
 }
 const STATUS = { todo: ['待开始','gray'], doing: ['进行中','blue'], done: ['已完成','green'] };
-const REQ_STATUS_FALLBACK = ['待办','进行中','已完成','已取消'];
+const REQ_STATUS_FALLBACK = ['todo','doing','done','cancelled'];
+const REQ_STATUS_CN = { todo:'待办', doing:'进行中', done:'已完成', cancelled:'已取消' };
+const REQ_STATUS_CN_TO_CODE = { '待办':'todo', '进行中':'doing', '已完成':'done', '已取消':'cancelled' };
+function reqStatusCode(code){ return REQ_STATUS_CN_TO_CODE[code] || code || 'todo'; }
 const PRI_FALLBACK = ['高','中','低'];
 // 字典：code → 显示名（优先字典表，回退内置映射）
 function dictName(type, code, fallback){
@@ -241,9 +247,15 @@ function dictName(type, code, fallback){
   return m[code] || fallback || code;
 }
 function taskStatusName(code){ return dictName('task_status', code, STATUS[code]?STATUS[code][0]:code); }
-function reqStatusName(code){ return dictName('req_status', code, code); }
+function reqStatusName(code){ const c=reqStatusCode(code); return dictName('req_status', c, REQ_STATUS_CN[c] || c); }
 function taskStatusCodes(){ const m=(state.dictMap||{})['task_status']; return m?Object.keys(m):Object.keys(STATUS); }
-function reqStatusCodes(){ const m=(state.dictMap||{})['req_status']; return m?Object.keys(m):REQ_STATUS_FALLBACK; }
+function reqStatusCodes(){
+  const m=(state.dictMap||{})['req_status'];
+  const codes = m ? Object.keys(m).map(reqStatusCode) : REQ_STATUS_FALLBACK.slice();
+  REQ_STATUS_FALLBACK.forEach(c=>{ if(codes.indexOf(c)<0) codes.push(c); });
+  const out=[]; codes.forEach(c=>{ if(out.indexOf(c)<0) out.push(c); });
+  return out;
+}
 function priorityCodes(){ const m=(state.dictMap||{})['priority']; return m?Object.keys(m):PRI_FALLBACK; }
 const stText = s => taskStatusName(s);
 function statusTag(t) {
@@ -251,8 +263,8 @@ function statusTag(t) {
   return `<span class="tag ${cls}">${esc(taskStatusName(t.status))}</span>`;
 }
 function reqStatusTag(s) {
-  const map = { '待办':'gray','进行中':'blue','已完成':'green','已取消':'warn' };
-  return `<span class="tag ${map[s]||'gray'}">${esc(reqStatusName(s||'待办'))}</span>`;
+  const c=reqStatusCode(s), map = { todo:'gray', doing:'blue', done:'green', cancelled:'warn' };
+  return `<span class="tag ${map[c]||'gray'}">${esc(reqStatusName(c))}</span>`;
 }
 // 任务状态可能是英文 code（todo/doing/done）或中文（待开始/进行中/已完成），统一成 [显示名, 颜色类]
 function taskStatusTagInfo(v) {
@@ -327,9 +339,9 @@ function renderNav() {
   $('#sideNav').innerHTML = navs.map(n => {
     const active = state.view === n.key;
     const dot = (n.key === 'setting' && updDot) ? '<span class="nav-dot" title="发现新版本"></span>' : '';
-    // 问题板块：未闭环数量红点（与首页小卡、问题页同一口径：只数未闭环）
+    // 问题板块：未处理数量红点（与首页小卡、问题页同一口径：只数未处理）
     const icnt = n.key === 'issue' ? issueOpenCount() : 0;
-    const ibadge = icnt ? `<span class="nav-cnt" title="未闭环问题">${icnt > 99 ? '99+' : icnt}</span>` : '';
+    const ibadge = icnt ? `<span class="nav-cnt" title="未处理问题">${icnt > 99 ? '99+' : icnt}</span>` : '';
     return `<button class="nav-item ${active?'active':''}" onclick="navClick('${n.key}')">
       <span class="ic">${n.icon}</span><span class="txt">${n.label}</span>${ibadge}${dot}</button>`;
   }).join('');
@@ -689,7 +701,7 @@ function filteredReqs(){
     if(f.title && !(r.title||'').toLowerCase().includes(f.title.toLowerCase())) return false;
     if(f.content && !(r.content||'').toLowerCase().includes(f.content.toLowerCase())) return false;
     if(f.priority && (r.priority||'')!==f.priority) return false;
-    if(f.status && (r.status||'待办')!==f.status) return false;
+    if(f.status && reqStatusCode(r.status||'todo')!==reqStatusCode(f.status)) return false;
     if(!matchDateRange(r, f.dateFrom, f.dateTo)) return false;
     return true;
   });
@@ -745,14 +757,15 @@ function tableHtml(page, opts){
     pager = pagerHtml(pg);
   }
   const tblCls = opts.card ? 'tbl card-tbl' : 'data-tbl';
-  const head = cols.map(c=>`<th class="${['number'].includes(c.type)?'num':''}">${esc(c.label)}</th>`).join('');
+  const extraIssueCol = page === 'task' && !!state.tableCache.task;
+  const head = cols.map(c=>`<th class="${['number'].includes(c.type)?'num':''}">${esc(c.label)}</th>`).join('') + (extraIssueCol ? '<th>关联问题</th>' : '');
   const body = rows.length ? rows.map(r=>`<tr>${cols.map(c=>{
     const label = opts.card ? ` data-label="${esc(c.label)}"` : '';
     let html = cellHtml(c,r);
     if(opts.clickReq && c.key==='title' && r._reqId) html = `<span class="tt" style="cursor:pointer" onclick="selectReq('${r._reqId}')">${html}</span>`;
     return `<td class="${c.type==='number'?'num':''}"${label}>${html}</td>`;
-  }).join('')}</tr>`).join('')
-    : `<tr><td colspan="${cols.length}" class="empty">${filterActive(page)?'没有符合筛选条件的数据':'暂无数据'}</td></tr>`;
+  }).join('')}${extraIssueCol ? `<td${opts.card?' data-label="关联问题"':''}>${taskIssueBadge(state.tasks.find(x=>x.id===r._taskId)||{})}</td>` : ''}</tr>`).join('')
+    : `<tr><td colspan="${cols.length + (extraIssueCol?1:0)}" class="empty">${filterActive(page)?'没有符合筛选条件的数据':'暂无数据'}</td></tr>`;
   const bar = opts.filter===false ? '' : filterBarHtml(page);
   return bar + `<div class="table-wrap"><table class="${tblCls}"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>` + pager;
 }
@@ -1136,7 +1149,7 @@ function renderReq() {
   const list=all.slice(pg.start, pg.end);
   if(!list.find(r=>r.id===state.selectedReq)) state.selectedReq=list[0]?.id||null;
   const r=list.find(x=>x.id===state.selectedReq);
-  const side=list.map((x,i)=>`<div class="item ${x.id===state.selectedReq?'active':''}" onclick="selectReq('${x.id}')" title="点击查看需求详情"><div class="it">${pg.start+i+1}. ${esc(x.title)}</div><div class="im">计划：${fmtD(x.planStart)} ~ ${fmtD(x.planEnd)} · ${esc(x.status||'待办')} · ${state.tasks.filter(t=>t.requirementId===x.id).length} 个任务</div></div>`).join('')||'<div class="empty">暂无需求</div>';
+  const side=list.map((x,i)=>`<div class="item ${x.id===state.selectedReq?'active':''}" onclick="selectReq('${x.id}')" title="点击查看需求详情"><div class="it">${pg.start+i+1}. ${esc(x.title)}</div><div class="im">计划：${fmtD(x.planStart)} ~ ${fmtD(x.planEnd)} · ${esc(reqStatusName(x.status||'todo'))} · ${state.tasks.filter(t=>t.requirementId===x.id).length} 个任务</div></div>`).join('')||'<div class="empty">暂无需求</div>';
   const detail=r?reqDetailHtml(r):'<div class="detail"><div class="empty">请选择或新建需求</div></div>';
   const newBtn=can('req','create')?`<button class="primary sm" onclick="openReqForm()">+ 新建</button>`:'';
   const tableMode = state.viewMode.req === 'table';
@@ -1160,7 +1173,7 @@ function reqDetailHtml(r) {
       ${pTaskEdit?`<button class="ghost2 sm" onclick="openTaskForm('${t.id}')">编辑</button>`:''}
     </div>`).join('')||'<div class="empty">暂无任务，点击下方“转为任务 / 新建任务”开始管理</div>';
   return `<div class="detail">
-    <h3>${esc(r.title)} <span class="tag ${PRI[r.priority]||'gray'}">${esc(r.priority||'中')}</span> ${reqStatusTag(r.status||'待办')}</h3>
+    <h3>${esc(r.title)} <span class="tag ${PRI[r.priority]||'gray'}">${esc(r.priority||'中')}</span> ${reqStatusTag(r.status||'todo')}</h3>
     <div class="meta"><span>创建：${fmtDT(r.createdAt)}</span><span>计划时间：<b>${fmtD(r.planStart)} ~ ${fmtD(r.planEnd)}</b></span><span>任务完成：<b>${done}/${list.length}</b></span></div>
     <div class="sec"><div class="sec-t">需求内容</div><div class="wrap">${esc(r.content||'（无）')}</div>${attsHtml(r.attachments)}</div>
     ${hasReqOps?`<div class="ops2">
@@ -1168,7 +1181,7 @@ function reqDetailHtml(r) {
       ${pNewTask?`<button class="btn-green" onclick="openTaskForm(null,null,'${r.id}')">新建任务</button>`:''}
       ${pAiDecompose?`<button class="ai-decompose-btn" onclick="aiDecomposeReq('${r.id}')">${AI_ICON} AI 拆解</button>`:''}
       ${pReqEdit?`<button onclick="openReqForm('${r.id}')">编辑</button>`:''}
-      ${pCancel&&r.status!=='已取消'?`<button onclick="cancelReq('${r.id}')">取消需求</button>`:''}
+      ${pCancel&&r.status!=='cancelled'?`<button onclick="cancelReq('${r.id}')">取消需求</button>`:''}
       ${pDel?`<button class="danger" onclick="delReq('${r.id}')">删除</button>`:''}</div>`:''}
     <div class="sec"><div class="sec-t">需求工作台 · 关联任务（${list.length}，已完成 ${done}）</div>
       ${taskRows}</div>
@@ -1178,29 +1191,52 @@ function reqDetailHtml(r) {
 // 需求 → 已取消：详情页快捷触发（不影响关联任务）
 async function cancelReq(id){
   const r=state.requirements.find(x=>x.id===id); if(!r) return;
-  if(r.status==='已取消') return toast('该需求已取消','err');
+  if(r.status==='cancelled') return toast('该需求已取消','err');
   if(!confirm(`确定取消需求「${r.title}」？取消后状态变为「已取消」，关联任务不受影响。`)) return;
   try{
-    const obj={...r, status:'已取消', updatedAt:Date.now()};
-    addHistory(obj,'取消需求',`需求状态由「${r.status||'待办'}」变更为「已取消」`);
-    await apiSend('POST',`/api/requirements/${id}/cancel`,obj);
+    const obj={...r, status:'cancelled', updatedAt:Date.now()};
+    addHistory(obj,'取消需求',`需求状态由「${reqStatusName(r.status||'todo')}」变更为「${reqStatusName('cancelled')}」`);
+    await apiSend('POST',`/api/requirements/${id}/cancel${ALL_Q()}`,obj);
     toast('需求已取消','ok'); await loadData(); render();
   }catch(e){ toast(e.message,'err'); }
 }
 async function reqToTask(id){
   try{
-    const task = await apiSend('POST',`/api/requirements/${id}/to-task`,{});
+    const task = await apiSend('POST',`/api/requirements/${id}/to-task${ALL_Q()}`,{});
     await loadData();
     toast('已转为任务，正在打开任务','ok');
     state.selectedTask = task.id; state.view='task'; state.mobDetail=true; render(); scrollToTop();  // 直达任务并管理
   }catch(e){ toast(e.message,'err'); }
 }
+/* ---------- 标题判重：未删除的同类型数据，范围与「查看全部数据」一致 ---------- */
+function findDupTitle(kind, title, selfId){
+  const t=(title||'').trim(); if(!t) return null;
+  const list = kind==='req' ? (state.requirements||[]) : (state.tasks||[]);
+  const mine = (x)=> state.allData || !x.ownerId || x.ownerId===(state.user&&state.user.id);
+  return list.find(x=> x.id!==selfId && mine(x) && (x.title||'').trim()===t) || null;
+}
+function dupTitleHtml(kind, title, selfId){
+  const d=findDupTitle(kind,title,selfId); if(!d) return '';
+  const label=kind==='req'?'需求':'任务';
+  const st=kind==='req'?reqStatusName(d.status||'todo'):taskStatusName(d.status||'todo');
+  const sub=kind==='req'?'':(d.parentId?'子任务 · ':'主任务 · ');
+  return `<div class="dup-tip">⚠ 已存在同名${label}「${esc(d.title)}」（${sub}${esc(st)}），请换一个标题</div>`;
+}
+function checkTitleDup(kind, inputId, selfId){
+  const inp=document.getElementById(inputId), box=document.getElementById(inputId+'Dup');
+  if(!inp||!box) return null;
+  const d=findDupTitle(kind,inp.value,selfId);
+  inp.classList.toggle('err', !!d);
+  box.innerHTML=d ? dupTitleHtml(kind,inp.value,selfId) : '';
+  return d;
+}
+
 function openReqForm(id, preset, onSaved) {
   const r=id?state.requirements.find(x=>x.id===id):null;
   const init=r||preset||{};
   modalAttachments=(r?.attachments||[]).map(a=>({...a}));
   const aiBtns=can('ai','view')?`<div class="ai-inline-bar"><button type="button" class="ghost2 sm" onclick="aiPolishField('reqContent','reqContent')">✍️ AI 润色内容</button></div>`:'';
-  const body=`<label>需求标题 *<input type="text" id="reqTitle" value="${esc(init.title||'')}" placeholder="请输入需求标题"></label>
+  const body=`<label>需求标题 *<input type="text" id="reqTitle" value="${esc(init.title||'')}" placeholder="请输入需求标题" oninput="checkTitleDup('req','reqTitle','${r?.id||''}')"></label><div id="reqTitleDup" class="dup-tip"></div>
     <label>需求内容<textarea id="reqContent" rows="4" placeholder="需求描述">${esc(init.content||'')}</textarea></label>
     ${aiBtns}
     <div class="row2"><label>计划开始 *<input type="date" class="dp-native" data-dp-hide-car="1" id="reqPlanStart" value="${init.planStart||''}"></label><label>计划结束 *<input type="date" class="dp-native" data-dp-hide-car="1" id="reqPlanEnd" value="${init.planEnd||''}"></label></div>
@@ -1215,21 +1251,22 @@ function openReqForm(id, preset, onSaved) {
     const priority=document.getElementById('reqPriority').value;
     const status=document.getElementById('reqStatus').value;
     if(!title)return toast('请填写需求标题','err');
+    if(findDupTitle('req',title,r?.id))return toast('需求标题已存在，请勿重复创建','err');
     if(!planStart)return toast('请填写计划开始日期','err');
     if(!planEnd)return toast('请填写计划结束日期','err');
     if(planEnd<planStart)return toast('计划结束日期不能早于计划开始日期','err');
     const old=r; const attachments=await persistAttachments();
     const obj={id:old?.id||uid(),title,content,planStart,planEnd,priority,status,attachments,createdAt:old?.createdAt||Date.now(),updatedAt:Date.now(),history:old?.history?[...old.history]:[]};
     if(old){ const ch=buildChanges([{label:'标题',from:old.title,to:title},{label:'内容',from:old.content,to:content},{label:'计划开始',from:old.planStart,to:planStart},{label:'计划结束',from:old.planEnd,to:planEnd},{label:'优先级',from:old.priority,to:priority},{label:'状态',from:old.status,to:status}]);
-      if(ch.length)addHistory(obj,'编辑需求',ch.join('；')); await apiSend('PUT',`/api/requirements/${old.id}`,obj); }
-    else{ addHistory(obj,'创建需求',`创建需求「${title}」，计划 ${planStart} ~ ${planEnd}，优先级 ${priority}`); await apiSend('POST','/api/requirements',obj); }
+      if(ch.length)addHistory(obj,'编辑需求',ch.join('；')); await apiSend('PUT',`/api/requirements/${old.id}${ALL_Q()}`,obj); }
+    else{ addHistory(obj,'创建需求',`创建需求「${title}」，计划 ${planStart} ~ ${planEnd}，优先级 ${priority}`); await apiSend('POST','/api/requirements'+ALL_Q(),obj); }
     closeModal(); await loadData(); syncSavedAttachments(obj);
     if(!old){ state.selectedReq=obj.id; state.view='req'; state.viewMode.req='card'; state.mobDetail=true; }
     render(); scrollToTop();
     if(!old && onSaved) await onSaved(obj);
     if(!old) toast('需求已创建并展示','ok'); else toast('需求已更新','ok');
   });
-  renderAttList();
+  renderAttList(); checkTitleDup('req','reqTitle',r?.id||'');
 }
 async function delReq(id){
   const r=state.requirements.find(x=>x.id===id);
@@ -1291,7 +1328,7 @@ function taskDetailHtml(t){
     <h3>${esc(t.title)} ${statusTag(t)} ${ov?'<span class="tag danger">逾期</span>':''}</h3>
     ${taskTagChips(t)}
     <div class="meta">${parent?`<span>所属主任务：<b>${esc(parent.title)}</b></span>`:''}
-      <span>需求：<b>${req?esc(req.title):'未关联'}</b>${req?' '+reqStatusTag(req.status||'待办'):''}</span>
+      <span>需求：<b>${req?esc(req.title):'未关联'}</b>${req?' '+reqStatusTag(req.status||'todo'):''}</span>
       <span>计划：<b>${fmtD(t.planStart)} ~ ${fmtD(t.planEnd)}</b></span>
       <span>预计工时：<b>${t.estHours||0}h</b></span><span>进度：<b>${t.progress||0}%</b></span></div>
     <div class="sec"><div class="sec-t">任务内容</div><div class="wrap">${esc(t.content||'（无）')}</div>${attsHtml(t.attachments)}</div>
@@ -1413,14 +1450,14 @@ function openTaskForm(id,parentId,preReqId,preset,onSaved){
   const isSub=!!parent;
   modalAttachments=(t?.attachments||[]).map(a=>({...a}));
   // 需求下拉：列出所有需求（含已完成），并显示状态
-  const reqOpts='<option value="">无</option>'+state.requirements.map(r=>`<option value="${r.id}" ${(t?t.requirementId:preReqId)===r.id?'selected':''}>${esc(r.title)} [${esc(reqStatusName(r.status||'待办'))}]（${fmtD(r.planStart)} ~ ${fmtD(r.planEnd)}）</option>`).join('');
+  const reqOpts='<option value="">无</option>'+state.requirements.map(r=>`<option value="${r.id}" ${(t?t.requirementId:preReqId)===r.id?'selected':''}>${esc(r.title)} [${esc(reqStatusName(r.status||'todo'))}]（${fmtD(r.planStart)} ~ ${fmtD(r.planEnd)}）</option>`).join('');
   // 所属主任务下拉（仅编辑子任务时显示）：与上方需求下拉同格式，列出全部主任务（含已完成），因子任务必须挂靠故不含“无”
   const parentOpts=state.tasks.filter(x=>!x.parentId && x.id!==t?.id).map(m=>`<option value="${m.id}" ${(t?t.parentId:parent?.id)===m.id?'selected':''}>${esc(m.title)} [${esc(taskStatusName(m.status||'todo'))}]（${fmtD(m.planStart)} ~ ${fmtD(m.planEnd)}）</option>`).join('');
   const aiBtns=can('ai','view')?`<div class="ai-inline-bar"><button type="button" class="ghost2 sm" onclick="aiPolishField('tContent','tContent')">✍️ AI 润色内容</button></div>`:'';
   const autoTags=autoExtractTags((init.title||'')+' '+(init.content||''));
   const initTags=init.tags!==undefined?init.tags:autoTags;
   const body=`${isSub?(t?`<label>所属主任务<select id="tParent" onchange="onTaskParentChange()">${parentOpts}</select></label>`:`<div class="hint">所属主任务：${esc(parent.title)}</div>`):''}${isSub?`<div class="hint" id="tParentDateHint" data-parent="${esc(parent.id)}" style="display:none"></div>`:''}
-    <label>任务标题 *<input type="text" id="tTitle" value="${esc(init.title||'')}" placeholder="请输入任务标题" oninput="tagEditorAuto('taskTagEd')"></label>
+    <label>任务标题 *<input type="text" id="tTitle" value="${esc(init.title||'')}" placeholder="请输入任务标题" oninput="tagEditorAuto('taskTagEd');checkTitleDup('task','tTitle','${t?.id||''}')"></label><div id="tTitleDup" class="dup-tip"></div>
     <label>任务内容<textarea id="tContent" rows="3" placeholder="任务详细描述" oninput="tagEditorAuto('taskTagEd')">${esc(init.content||'')}</textarea></label>
     ${aiBtns}
     <label>任务标签（自动从标题与内容提取，可修改，最多 5 个；不填写则不显示）</label>
@@ -1441,7 +1478,7 @@ function openTaskForm(id,parentId,preReqId,preset,onSaved){
     const planEnd=document.getElementById('tPlanEnd').value;
     const estRaw=document.getElementById('tEst').value.trim(); const estHours=parseFloat(estRaw);
     let progress=+document.getElementById('tProgress').value; let status=document.getElementById('tStatus').value;
-    if(!title)return toast('请填写任务标题','err'); if(!planStart)return toast('请填写计划开始日期','err'); if(!planEnd)return toast('请填写计划结束日期','err');
+    if(!title)return toast('请填写任务标题','err'); if(findDupTitle('task',title,t?.id))return toast('任务标题已存在，请勿重复创建','err'); if(!planStart)return toast('请填写计划开始日期','err'); if(!planEnd)return toast('请填写计划结束日期','err');
     if(planEnd<planStart)return toast('计划结束日期不能早于计划开始日期','err');
     if(estRaw===''||isNaN(estHours))return toast('请填写预计工时','err');
     if(estHours<0.5)return toast('预计工时不能小于 0.5 小时','err');
@@ -1465,10 +1502,10 @@ function openTaskForm(id,parentId,preReqId,preset,onSaved){
     if(status==='done')progress=100;
     const old=t; const obj={id:old?.id||uid(),parentId:isSub?(newParent?.id||''):'',requirementId:newReqId,title,content,tags:collectTagEditor('taskTagEd'),planStart,planEnd,estHours,progress,status,codeBefore:document.getElementById('tCode').value,codeAfter:old?.codeAfter||'',attachments:await persistAttachments(),actualStart:old?.actualStart||'',actualEnd:old?.actualEnd||'',actualHours:old?.actualHours||0,completeNote:old?.completeNote||'',completedAt:old?.completedAt||0,createdAt:old?.createdAt||Date.now(),updatedAt:Date.now(),history:old?.history?[...old.history]:[]};
     if(old){ const ch=buildChanges([{label:'标题',from:old.title,to:title},{label:'内容',from:old.content,to:content},{label:'计划开始',from:old.planStart,to:planStart},{label:'计划结束',from:old.planEnd,to:planEnd},{label:'预计工时',from:old.estHours??'',to:estHours},{label:'状态',from:stText(old.status),to:stText(status)},{label:'进度',from:(old.progress||0)+'%',to:progress+'%'},{label:'所属需求',from:state.requirements.find(x=>x.id===old.requirementId)?.title||'无',to:state.requirements.find(x=>x.id===obj.requirementId)?.title||'无'},...(isSub?[{label:'所属主任务',from:state.tasks.find(x=>x.id===old.parentId)?.title||'无',to:newParent?.title||'无'}]:[])]);
-      if(ch.length)addHistory(obj,'编辑任务',ch.join('；')); await apiSend('PUT',`/api/tasks/${old.id}`,obj); }
-    else{ addHistory(obj,isSub?'创建子任务':'创建任务',`${isSub?'创建子任务':'创建任务'}「${title}」，计划 ${planStart} ~ ${planEnd}，预计 ${estHours}h`); await apiSend('POST','/api/tasks',obj); }
+      if(ch.length)addHistory(obj,'编辑任务',ch.join('；')); await apiSend('PUT',`/api/tasks/${old.id}${ALL_Q()}`,obj); }
+    else{ addHistory(obj,isSub?'创建子任务':'创建任务',`${isSub?'创建子任务':'创建任务'}「${title}」，计划 ${planStart} ~ ${planEnd}，预计 ${estHours}h`); await apiSend('POST','/api/tasks'+ALL_Q(),obj); }
     if(!old){ if(parent)await pushTaskHistory(parent.id,'新增子任务',`新增子任务「${title}」`); if(obj.requirementId)await pushReqHistory(obj.requirementId,'新增任务',`新增任务「${title}」`);}
-    else{ if(!isSub&&old.requirementId!==obj.requirementId){const nt=state.requirements.find(r=>r.id===obj.requirementId)?.title||'无'; for(const s of state.tasks.filter(x=>x.parentId===obj.id)){s.requirementId=obj.requirementId;addHistory(s,'所属需求变更',`随主任务变更为「${nt}」`);await apiSend('PUT',`/api/tasks/${s.id}`,s);}}
+    else{ if(!isSub&&old.requirementId!==obj.requirementId){const nt=state.requirements.find(r=>r.id===obj.requirementId)?.title||'无'; for(const s of state.tasks.filter(x=>x.parentId===obj.id)){s.requirementId=obj.requirementId;addHistory(s,'所属需求变更',`随主任务变更为「${nt}」`);await apiSend('PUT',`/api/tasks/${s.id}${ALL_Q()}`,s);}}
       if(old.requirementId&&old.requirementId!==obj.requirementId)await pushReqHistory(old.requirementId,'任务移出需求',`任务「${title}」移出`);
       if(obj.requirementId&&old.requirementId!==obj.requirementId)await pushReqHistory(obj.requirementId,'任务加入需求',`任务「${title}」加入`);}
     if(can('issue','view')) await applyTaskIssues(obj.id);   // 勾选关联 / 取消解绑 / 就地新建，一次提交
@@ -1478,20 +1515,35 @@ function openTaskForm(id,parentId,preReqId,preset,onSaved){
     if(!old && onSaved) await onSaved(obj);
     if(!old) toast('任务已创建并展示','ok'); else toast('任务已更新','ok');
   });
-  renderAttList();
+  renderAttList(); checkTitleDup('task','tTitle',t?.id||'');
   renderTagEditor('taskTagEd');
   onTaskReqChange();  // 编辑/预选需求时立即套用日期限制
   if(isSub) applySubDateRange();  // 子任务日期套用所属主任务时间段
 }
+// 完成任务弹窗：实际工时提示（超预计提醒但不阻断；上限由提交校验按实际起止天数 × 24h 控制）
+function checkActualHours(){
+  const el=document.getElementById('cHours'), hint=document.getElementById('cHoursHint'); if(!el||!hint)return;
+  const base=hint.dataset.base || hint.textContent.replace(/ <span[^>]*>[\s\S]*?<\/span>/,'');
+  hint.dataset.base=base;
+  const s=document.getElementById('cStart')?.value, e=document.getElementById('cEnd')?.value;
+  const v=parseFloat(el.value), est=parseFloat(hint.dataset.est||0)||0;
+  const d1=s?new Date(s+'T00:00:00'):null, d2=e?new Date(e+'T00:00:00'):null;
+  const days=(d1&&d2)?Math.round((d2-d1)/86400000)+1:0;
+  let extra='';
+  if(!isNaN(v)&&v>0&&est>0&&v>est) extra=` <span style="color:var(--warn,#d97706)">⚠ 超出预计 ${(v-est).toFixed(1)}h</span>`;
+  if(!isNaN(v)&&days>0&&v>days*24) extra=` <span style="color:var(--danger,#dc2626)">⚠ 超过 ${days} 天上限 ${days*24}h</span>`;
+  hint.innerHTML=base+extra;
+}
 function openComplete(id){
   const t=state.tasks.find(x=>x.id===id); if(!t)return; modalAttachments=(t.attachments||[]).map(a=>({...a}));
-  const was=!!t.completedAt;
-  // 任务完成联动：只提示未闭环问题，不阻断、不自动闭环
+  const was=t.status==='done' && !!t.completedAt;
+  // 任务完成联动：只提示未处理问题，不阻断、不自动处理
   const openIssues=(state.issues||[]).filter(i=>i.taskId===id && i.status!=='closed').length;
-  const issueHint=openIssues?`<div class="hint hint-warn">⚠ 该任务仍有 <b>${openIssues}</b> 条未闭环问题，完成后它们保持未闭环（仅提示，不阻断；闭环请到「问题」板块操作）</div>`:'';
+  const issueHint=openIssues?`<div class="hint hint-warn">⚠ 该任务仍有 <b>${openIssues}</b> 条未处理问题，完成后它们保持未处理（仅提示，不阻断；处理请到「问题」板块操作）</div>`:'';
   const body=`<div class="hint">任务：${esc(t.title)}${was?'（重新完成）':''}</div>${issueHint}
-    <div class="row2"><label>实际开始 *<input type="date" class="dp-native" data-dp-hide-car="1" id="cStart" value="${t.actualStart||''}"></label><label>实际结束 *<input type="date" class="dp-native" data-dp-hide-car="1" id="cEnd" value="${t.actualEnd||''}"></label></div>
-    <label>实际工时 (h) *<input type="number" id="cHours" min="0" step="0.5" value="${t.actualHours||''}"></label>
+    <div class="row2"><label>实际开始 *<input type="date" class="dp-native" data-dp-hide-car="1" id="cStart" value="${t.actualStart||''}" onchange="checkActualHours()"></label><label>实际结束 *<input type="date" class="dp-native" data-dp-hide-car="1" id="cEnd" value="${t.actualEnd||''}" onchange="checkActualHours()"></label></div>
+    <label>实际工时 (h) *<input type="number" id="cHours" min="0.1" step="0.1" value="${t.actualHours||''}" oninput="checkActualHours()" onchange="checkActualHours()"></label>
+    <div class="hint" id="cHoursHint" data-est="${t.estHours||0}">实际工时需 ≥ 0.1h，且不超过实际起止天数 × 24h${t.estHours?`（预计 ${t.estHours}h）`:''}</div>
     <label>备注<textarea id="cNote" rows="3" placeholder="完成情况说明">${esc(t.completeNote||'')}</textarea></label>
     ${t.codeBefore?`<label>原代码（只读）<textarea id="cCodeBefore" rows="5" readonly>${esc(t.codeBefore)}</textarea></label>`:''}
     <label>完成代码粘贴栏<textarea id="cCode" rows="6" placeholder="粘贴完成后的代码，将自动对比差异">${esc(t.codeAfter||'')}</textarea></label>
@@ -1501,16 +1553,18 @@ function openComplete(id){
     const cHoursRaw=document.getElementById('cHours').value.trim(),cHours=parseFloat(cHoursRaw);
     const note=document.getElementById('cNote').value.trim(),code=document.getElementById('cCode').value;
     if(!cStart)return toast('请填写实际开始日期','err'); if(!cEnd)return toast('请填写实际结束日期','err'); if(cEnd<cStart)return toast('实际结束不能早于实际开始','err');
-    if(cHoursRaw===''||isNaN(cHours)||cHours<0)return toast('请填写实际工时','err');
+    if(cHoursRaw===''||isNaN(cHours)||cHours<0.1)return toast('实际工时不能小于 0.1 小时','err');
+    const _cDays=Math.round((new Date(cEnd+'T00:00:00')-new Date(cStart+'T00:00:00'))/86400000)+1;
+    if(cHours>_cDays*24)return toast(`实际工时不能超过 ${_cDays} 天的上限 ${_cDays*24} 小时（实际起止天数 × 24h）`,'err');
     const obj={...t,actualStart:cStart,actualEnd:cEnd,actualHours:cHours,completeNote:note,codeAfter:code,attachments:await persistAttachments(),status:'done',progress:100,completedAt:Date.now(),updatedAt:Date.now(),history:t.history?[...t.history]:[]};
     const action=was?'重新完成任务':'完成任务'; let detail=`实际 ${cStart} ~ ${cEnd}；${cHours}h`; if(note)detail+=`；备注：${note}`; if(code)detail+='；已填写完成代码';
     addHistory(obj,action,detail); await apiSend('POST',`/api/tasks/${t.id}/complete`,obj);
     if(t.parentId)await pushTaskHistory(t.parentId,'子任务完成',`子任务「${t.title}」${was?'重新完成':'完成'}`);
     if(t.requirementId)await pushReqHistory(t.requirementId,'关联任务完成',`任务「${t.title}」${was?'重新完成':'完成'}`);
     closeModal(); await loadData(); render();
-    if(openIssues) toast(`任务已完成，仍有 ${openIssues} 条未闭环问题`,'ok');
+    if(openIssues) toast(`任务已完成，仍有 ${openIssues} 条未处理问题`,'ok');
   });
-  renderAttList();
+  renderAttList(); checkActualHours();
 }
 async function delTask(id){
   const t=state.tasks.find(x=>x.id===id); if(!t)return;
@@ -1530,15 +1584,16 @@ async function delTask(id){
   }catch(e){ toast('删除失败：'+(e.message||'未知错误'),'err'); }
 }
 
-/* ================= 问题（独立板块 · 可关联任务/子任务 · 闭环） ================= */
+/* ================= 问题（独立板块 · 可关联任务/子任务 · 处理） ================= */
 const ISSUE_SEVS = ['致命','严重','一般','轻微'];
 const ISSUE_SEV_CLS = { '致命':'danger','严重':'warn','一般':'blue','轻微':'gray' };
-const ISSUE_ST = { open:['待处理','danger'], doing:['处理中','blue'], closed:['已闭环','green'] };
+const ISSUE_ST = { open:['待处理','danger'], doing:['处理中','blue'], closed:['已处理','green'] };
+function issueStatusName(code){ return dictName('issue_status', code, ISSUE_ST[code]?ISSUE_ST[code][0]:code); }
 function issueSevTag(s){ s = ISSUE_SEVS.indexOf(s)>=0 ? s : '一般'; return `<span class="tag ${ISSUE_SEV_CLS[s]||'gray'}">${esc(s)}</span>`; }
-function issueStatusTag(s){ const x = ISSUE_ST[s] || ISSUE_ST.open; return `<span class="tag ${x[1]}">${x[0]}</span>`; }
+function issueStatusTag(s){ const x = ISSUE_ST[s] || ISSUE_ST.open; return `<span class="tag ${x[1]}">${esc(issueStatusName(s))}</span>`; }
 function issueOpenCount(){ return (state.issues||[]).filter(i=>i.status!=='closed').length; }
 
-// 筛选：status 取值 '' 全部 / 'open' 未闭环(待处理+处理中) / 'todo' 待处理 / 'doing' 处理中 / 'closed' 已闭环
+// 筛选：status 取值 '' 全部 / 'open' 未处理(待处理+处理中) / 'todo' 待处理 / 'doing' 处理中 / 'closed' 已处理
 function issueFiltered(){
   const f = state.issueFilters || {};
   const kw = String(f.kw||'').trim().toLowerCase();
@@ -1549,6 +1604,8 @@ function issueFiltered(){
     if(f.severity && (it.severity||'一般')!==f.severity) return false;
     if(f.taskId==='__none__'){ if(it.taskId) return false; }
     else if(f.taskId && it.taskId!==f.taskId) return false;
+    if(f.assignee==='__none__'){ if(it.assignee) return false; }
+    else if(f.assignee && (it.assignee||'')!==f.assignee) return false;
     if(kw && !((it.title||'').toLowerCase().includes(kw) || (it.content||'').toLowerCase().includes(kw))) return false;
     return true;
   });
@@ -1564,32 +1621,32 @@ function applyIssueKw(){
   setIssueFilter('kw', el ? el.value.trim() : '');
 }
 function resetIssueFilters(){
-  state.issueFilters = { status:'', severity:'', taskId:'', kw:'' };
+  state.issueFilters = { status:'', severity:'', taskId:'', assignee:'', kw:'' };
   state.pages.issue = 1;
   render();
 }
 function gotoIssueList(status){
   if(!can('issue','view')) return toast('无「问题」板块查看权限','err');
-  state.issueFilters = { status: status||'', severity:'', taskId:'', kw:'' };
+  state.issueFilters = { status: status||'', severity:'', taskId:'', assignee:'', kw:'' };
   state.pages.issue = 1;
   state.view = 'issue'; state.mobDetail = false;
   closeDrawerOnMobile(); render(); scrollToTop();
 }
 function gotoIssuesOfTask(tid){
   if(!can('issue','view')) return toast('无「问题」板块查看权限','err');
-  state.issueFilters = { status:'', severity:'', taskId: tid||'', kw:'' };
+  state.issueFilters = { status:'', severity:'', taskId: tid||'', assignee:'', kw:'' };
   state.pages.issue = 1;
   state.view = 'issue'; state.mobDetail = false;
   closeDrawerOnMobile(); render(); scrollToTop();
 }
-// 任务列表徽标：只统计「直接挂在自身」的问题（后端聚合返回），未闭环用琥珀色强调，全部闭环转灰
+// 任务列表徽标：只统计「直接挂在自身」的问题（后端聚合返回），未处理用琥珀色强调，全部处理转灰
 function taskIssueBadge(t){
   const n = +t.issueCount || 0;
   if(!n) return '';
   const o = +t.issueOpenCount || 0;
   const click = can('issue','view') ? ` onclick="event.stopPropagation();gotoIssuesOfTask('${t.id}')" title="查看该任务关联的问题"` : '';
   return o > 0
-    ? `<div class="tibadge-row"><span class="tibadge open"${click}><i></i>问题 ${n} · 未闭环 ${o}</span></div>`
+    ? `<div class="tibadge-row"><span class="tibadge open"${click}><i></i>问题 ${n} · 未处理 ${o}</span></div>`
     : `<div class="tibadge-row"><span class="tibadge done"${click}><i></i>问题 ${n}</span></div>`;
 }
 // 问题关联的任务 / 子任务展示
@@ -1621,7 +1678,7 @@ function issueRowHtml(it){
   if(can('issue','edit')) ops.push(`<button class="ghost2 sm" onclick="openIssueForm('${it.id}')">编辑</button>`);
   if(can('issue','close')){
     if(closed) ops.push(`<button class="ghost2 sm" onclick="reopenIssue('${it.id}')">重新打开</button>`);
-    else ops.push(`<button class="primary sm" onclick="openIssueClose('${it.id}')">闭环</button>`);
+    else ops.push(`<button class="primary sm" onclick="openIssueClose('${it.id}')">处理</button>`);
   }
   if(can('issue','delete')) ops.push(`<button class="ghost2 sm" onclick="delIssue('${it.id}')">删除</button>`);
   const brief = String(it.content||'').replace(/\s+/g,' ').trim();
@@ -1630,7 +1687,7 @@ function issueRowHtml(it){
     <div class="ir-sev">${issueSevTag(it.severity)}</div>
     <div class="ir-main">
       <div class="ir-title">${esc(it.title)}</div>
-      <div class="ir-meta">${brief?esc(brief.slice(0,80))+' · ':''}${fmtDT(it.updatedAt)} · ${who}${closed&&it.resolvedBy?` · ${esc(it.resolvedBy)} 闭环`:''}</div>
+      <div class="ir-meta">${brief?esc(brief.slice(0,80))+' · ':''}${fmtDT(it.updatedAt)} · ${who}${closed&&it.resolvedBy?` · 由 ${esc(it.resolvedBy)} 处理`:''}</div>
     </div>
     <div class="ir-task">${issueTaskCell(it)}</div>
     <div class="ir-st">${issueStatusTag(it.status)}</div>
@@ -1656,31 +1713,73 @@ function renderIssues(){
   const tab = (k,l,n)=>`<button class="iseg-btn ${f.status===k?'active':''}" onclick="setIssueFilter('status','${k}')">${l} <em>${n}</em></button>`;
   const sevOpts = [''].concat(ISSUE_SEVS).map(s=>`<option value="${s}" ${f.severity===s?'selected':''}>${s||'全部级别'}</option>`).join('');
   const taskOpts = `<option value="">全部任务</option><option value="__none__" ${f.taskId==='__none__'?'selected':''}>未关联任务</option>${issueTaskOptions(f.taskId)}`;
+  const asgNames = (state.assigneeNames||[]).slice();
+  (all||[]).forEach(i=>{ if(i.assignee && asgNames.indexOf(i.assignee)<0) asgNames.push(i.assignee); });
+  const asgOpts = `<option value="">全部处理人</option><option value="__none__" ${f.assignee==='__none__'?'selected':''}>未指派</option>${asgNames.map(n=>`<option value="${esc(n)}" ${f.assignee===n?'selected':''}>${esc(n)}</option>`).join('')}`;
   const body = items.length ? `<div class="issue-list">${items.map(issueRowHtml).join('')}</div>`
     : `<div class="empty">${all.length?'没有符合筛选条件的问题':'还没有问题，遇到问题随时记一条'}</div>`;
-  $('#view').innerHTML = pageHead('问题', newBtn, null, null, '独立记录问题，可关联任务或子任务；闭环须填写解决说明') + `
+  $('#view').innerHTML = pageHead('问题', newBtn, null, null, '独立记录问题，可关联任务或子任务；处理须填写解决说明') + `
     <div class="issue-toolbar">
-      <div class="iseg">${tab('','全部',nAll)}${tab('open','未闭环',nOpen)}${tab('todo','待处理',nTodo)}${tab('doing','处理中',nDoing)}${tab('closed','已闭环',nClosed)}</div>
+      <div class="iseg">${tab('','全部',nAll)}${tab('open','未处理',nOpen)}${tab('todo',issueStatusName('open'),nTodo)}${tab('doing',issueStatusName('doing'),nDoing)}${tab('closed',issueStatusName('closed'),nClosed)}</div>
       <select id="iflSev" onchange="setIssueFilter('severity',this.value)">${sevOpts}</select>
       <select id="iflTask" onchange="setIssueFilter('taskId',this.value)">${taskOpts}</select>
+      <select id="iflAssignee" onchange="setIssueFilter('assignee',this.value)">${asgOpts}</select>
       <span class="ifl-search"><input type="text" id="iflKw" value="${esc(f.kw||'')}" placeholder="搜索标题 / 描述，回车查询" onkeydown="if(event.key==='Enter'){applyIssueKw()}"><button class="ghost2 sm" onclick="applyIssueKw()">查询</button></span>
       <button class="ghost2 sm" onclick="resetIssueFilters()">重置</button>
     </div>
     ${body}${pagerHtml(pg)}`;
 }
+/* ---------- 问题弹窗：处理人可搜索下拉 ---------- */
+function asgCandidates(extra){
+  const names=(state.assigneeNames||[]).slice();
+  if(extra && names.indexOf(extra)<0) names.push(extra);
+  return [''].concat(names);
+}
+function openAsgPop(){
+  const inp=document.getElementById('isAssignee'); if(!inp) return;
+  renderAsgPop(asgCandidates(inp.dataset.extra||''), inp.value);
+}
+function renderAsgPop(list, current){
+  const pop=document.getElementById('asgPop'); if(!pop) return;
+  const arr=list||asgCandidates('');
+  pop.innerHTML = arr.length
+    ? arr.map(n=>`<div class="asg-opt ${n===current?'sel':''}" data-val="${esc(n)}" onmousedown="event.preventDefault();pickAsg(this.dataset.val)">${n?esc(n):'未指派'}<small>${n?'成员':'不指派任何人'}</small></div>`).join('')
+    : '<div class="asg-empty">没有匹配的成员</div>';
+}
+function filterAsgPop(){
+  const inp=document.getElementById('isAssignee'); if(!inp) return;
+  const kw=(inp.value||'').trim().toLowerCase();
+  const arr=asgCandidates(inp.dataset.extra||'').filter(n=> !n ? (!kw||'未指派'.indexOf(kw)>=0) : (!kw||n.toLowerCase().indexOf(kw)>=0));
+  renderAsgPop(arr, null);
+}
+function pickAsg(v){
+  const inp=document.getElementById('isAssignee'); if(!inp) return;
+  inp.value=v; const pop=document.getElementById('asgPop'); if(pop) pop.innerHTML='';
+}
+function asgKey(e){
+  const pop=document.getElementById('asgPop');
+  if(e.key==='Escape'){ if(pop) pop.innerHTML=''; }
+  else if(e.key==='Enter' && pop){ e.preventDefault(); const f=pop.querySelector('.asg-opt'); if(f) pickAsg(f.dataset.val); }
+}
+document.addEventListener('click', (e)=>{
+  const c=document.getElementById('asgCombo');
+  if(c && !c.contains(e.target)){ const p=document.getElementById('asgPop'); if(p) p.innerHTML=''; }
+});
+
 function openIssueForm(id, preset){
   const it = id ? state.issues.find(x=>x.id===id) : null;
   const init = it || preset || {};
   const sev = ISSUE_SEVS.indexOf(init.severity)>=0 ? init.severity : '一般';
+  const extraAssignee = init.assignee || '';
   const body = `
     <label>问题标题 *<input type="text" id="isTitle" value="${esc(init.title||'')}" placeholder="一句话描述问题"></label>
     <label>问题描述<textarea id="isContent" rows="4" placeholder="复现步骤、期望结果（可选）">${esc(init.content||'')}</textarea></label>
     <div class="row2">
       <label>严重级别<select id="isSev">${ISSUE_SEVS.map(s=>`<option value="${s}" ${s===sev?'selected':''}>${s}</option>`).join('')}</select></label>
-      <label>处理人（可选）<input type="text" id="isAssignee" value="${esc(init.assignee||'')}" placeholder="未指派"></label>
+      <label>处理人（可选）<div class="asg-combo" id="asgCombo"><input type="text" id="isAssignee" class="asg-in" value="${esc(init.assignee||'')}" data-extra="${esc(extraAssignee)}" placeholder="搜索或选择处理人" autocomplete="off" onfocus="openAsgPop()" oninput="filterAsgPop()" onkeydown="asgKey(event)"><span class="asg-ico">▾</span><div class="asg-pop" id="asgPop"></div></div></label>
     </div>
     <label>关联任务 / 子任务（可选，一条问题只关联一个）<select id="isTask"><option value="">不关联</option>${issueTaskOptions(it?it.taskId:(preset&&preset.taskId)||'')}</select></label>
-    ${it&&it.status==='closed'?`<div class="hint">该问题已闭环（${esc(it.resolvedBy||'')} · ${fmtDT(it.resolvedAt)}）${it.closeNote?`<br>解决说明：${esc(it.closeNote)}`:''}<br>如需继续跟进，请在列表里「重新打开」。</div>`:''}
+    ${it&&it.status==='closed'?`<div class="hint">该问题已处理（${esc(it.resolvedBy||'')} · ${fmtDT(it.resolvedAt)}）${it.closeNote?`<br>解决说明：${esc(it.closeNote)}`:''}<br>如需继续跟进，请在列表里「重新打开」。</div>`:''}
     ${it?`<div class="ihist-t">操作记录（${(it.history||[]).length}）</div><div class="ihist">${(it.history||[]).slice(-5).reverse().map(h=>`<div class="ih-row"><span>${fmtFull(h.time)}</span> ${esc(h.action)}${h.detail?'：'+esc(h.detail):''}</div>`).join('')||'<span class="faint">暂无</span>'}</div>`:''}`;
   showModal(it?'编辑问题':'新建问题', body, async ()=>{
     const title = (document.getElementById('isTitle').value||'').trim();
@@ -1712,19 +1811,19 @@ function openIssueForm(id, preset){
 }
 function openIssueClose(id){
   const it = state.issues.find(x=>x.id===id); if(!it) return;
-  const body = `<div class="hint"><b>${esc(it.title)}</b><br>级别 ${esc(it.severity)} · 当前${ISSUE_ST[it.status]?ISSUE_ST[it.status][0]:'待处理'}${it.assignee?' · 处理人 '+esc(it.assignee):''}</div>
+  const body = `<div class="hint"><b>${esc(it.title)}</b><br>级别 ${esc(it.severity)} · 当前${issueStatusName(it.status)}${it.assignee?' · 处理人 '+esc(it.assignee):''}</div>
     <label>解决说明 *<textarea id="icNote" rows="4" placeholder="写清怎么解决的，至少 2 个字"></textarea></label>
-    <div class="hint">闭环后状态变为「已闭环」，记录闭环人与时间；之后可在列表里「重新打开」。</div>`;
-  showModal('闭环问题', body, async ()=>{
+    <div class="hint">标记后状态变为「已处理」，记录处理人与时间；之后可在列表里「重新打开」。关联任务可继续推进。</div>`;
+  showModal('问题处理', body, async ()=>{
     const note = (document.getElementById('icNote').value||'').trim();
     if(note.length<2) return toast('请填写解决说明（至少 2 个字）','err');
     try{ await apiSend('POST',`/api/issues/${id}/close`,{note}); }
     catch(e){ return toast(e.message,'err'); }
-    closeModal(); await loadData(); render(); toast('问题已闭环','ok');
-  }, false, '确认闭环');
+    closeModal(); await loadData(); render(); toast('问题已处理','ok');
+  }, false, '确认处理');
 }
 async function reopenIssue(id){
-  if(!confirm('重新打开该问题？将回到「待处理」并清空闭环信息（历史记录保留）。')) return;
+  if(!confirm('重新打开该问题？将回到「待处理」并清空处理信息（历史记录保留）。')) return;
   try{ await apiSend('POST',`/api/issues/${id}/reopen`,{}); }catch(e){ return toast(e.message,'err'); }
   await loadData(); render(); toast('问题已重新打开','ok');
 }
@@ -1750,7 +1849,7 @@ function tIssueBadgeHtml(){
   const n = linked.length + st.news.length;
   if(!n) return '<span class="tibadge zero">未关联</span>';
   const open = linked.filter(i=>i.status!=='closed').length + st.news.length;
-  return open>0 ? `<span class="tibadge open"><i></i>问题 ${n} · 未闭环 ${open}</span>` : `<span class="tibadge done"><i></i>问题 ${n}</span>`;
+  return open>0 ? `<span class="tibadge open"><i></i>问题 ${n} · 未处理 ${open}</span>` : `<span class="tibadge done"><i></i>问题 ${n}</span>`;
 }
 function updateTaskIssueBadge(){ const el=document.getElementById('tIssueBadge'); if(el) el.innerHTML=tIssueBadgeHtml(); }
 function toggleTaskIssueFold(){
@@ -1802,7 +1901,7 @@ async function applyTaskIssues(taskId){
   state.tIssue=null;
 }
 
-/* ---------- 首页「未闭环问题」小卡（方案 A：待办提示下方） ---------- */
+/* ---------- 首页「未处理问题」小卡（方案 A：待办提示下方） ---------- */
 function homeIssueCardHtml(){
   if(!can('issue','view')) return '';
   const all = state.issues || [];
@@ -1810,8 +1909,8 @@ function homeIssueCardHtml(){
   const closedN = all.filter(i=>i.status==='closed').length;
   if(!open.length){
     return `<div class="hcard ok" onclick="gotoIssueList('closed')" title="查看问题列表">
-      <div class="hch"><span class="hic">✓</span>未闭环问题<span class="hcnt zero">0</span><span class="hlnk">查看全部 →</span></div>
-      <div class="hfoot">当前没有未闭环的问题${closedN?`，已闭环 ${closedN} 条`:''}</div></div>`;
+      <div class="hch"><span class="hic">✓</span>未处理问题<span class="hcnt zero">0</span><span class="hlnk">查看全部 →</span></div>
+      <div class="hfoot">当前没有未处理的问题${closedN?`，已处理 ${closedN} 条`:''}</div></div>`;
   }
   const rank = { '致命':0, '严重':1, '一般':2, '轻微':3 };
   const sorted = open.slice().sort((a,b)=>((rank[a.severity]??9)-(rank[b.severity]??9)) || ((b.updatedAt||0)-(a.updatedAt||0)));
@@ -1820,10 +1919,10 @@ function homeIssueCardHtml(){
   const canEdit = can('issue','edit');
   const top = sorted.slice(0,3).map(i=>`<div class="hsrow"${canEdit?` onclick="event.stopPropagation();openIssueForm('${i.id}')" title="点击查看 / 编辑该问题"`:''}><span class="tag ${ISSUE_SEV_CLS[i.severity]||'gray'}">${esc(i.severity||'一般')}</span><span class="ht">${esc(i.title)}</span></div>`).join('');
   const more = open.length>3
-    ? `<div class="hfoot">还有 ${open.length-3} 条未闭环 · 点击查看全部</div>`
-    : `<div class="hfoot">点击查看全部 ${open.length} 条未闭环</div>`;
-  return `<div class="hcard" onclick="gotoIssueList('open')" title="查看未闭环问题">
-    <div class="hch"><span class="hic">!</span>未闭环问题<span class="hcnt">${open.length}</span><span class="hlnk">查看全部 →</span></div>
+    ? `<div class="hfoot">还有 ${open.length-3} 条未处理 · 点击查看全部</div>`
+    : `<div class="hfoot">点击查看全部 ${open.length} 条未处理</div>`;
+  return `<div class="hcard" onclick="gotoIssueList('open')" title="查看未处理问题">
+    <div class="hch"><span class="hic">!</span>未处理问题<span class="hcnt">${open.length}</span><span class="hlnk">查看全部 →</span></div>
     <div class="hsevs">${segs}</div>${top}${more}</div>`;
 }
 
@@ -2247,11 +2346,11 @@ const PERM_SCHEMA=[
     {k:'delete',l:'删除任务',icon:'🗑',dep:'view'},
     {k:'export',l:'导出 Excel',icon:'⬇',dep:'view'},
   ]},
-  {k:'issue',l:'问题',icon:'⚠️',desc:'独立的问题板块：关联任务 / 子任务，闭环留痕',items:[
+  {k:'issue',l:'问题',icon:'⚠️',desc:'独立的问题板块：关联任务 / 子任务，处理留痕',items:[
     {k:'view',l:'查看问题',icon:'👀'},
     {k:'create',l:'新建问题',icon:'➕',dep:'view'},
     {k:'edit',l:'编辑 / 关联',icon:'✏️',dep:'view'},
-    {k:'close',l:'闭环 / 重开',icon:'✅',dep:'view'},
+    {k:'close',l:'处理 / 重开',icon:'✅',dep:'view'},
     {k:'delete',l:'删除问题',icon:'🗑',dep:'view'},
   ]},
   {k:'inbox',l:'灵感',icon:'💡',desc:'记录想法与待讨论事项，自动提取标签',items:[
@@ -2377,10 +2476,10 @@ async function savePerms(){
 }
 
 /* ---------- 字典管理 ---------- */
-const DICT_LABELS={priority:'优先级',req_status:'需求状态',task_status:'任务状态'};
+const DICT_LABELS={priority:'优先级',req_status:'需求状态',task_status:'任务状态',issue_status:'问题状态'};
 function dictHtml(){
   return `<div class="sec"><div class="sec-t">字典管理</div>
-    <div class="hint">字典用于统一「优先级 / 需求状态 / 任务状态」的显示名称与排序。code 为系统内部值不可修改，name 为界面显示名。修改后刷新页面生效。</div>
+    <div class="hint">字典用于统一「优先级 / 需求状态 / 任务状态 / 问题状态」的显示名称与排序。code 为系统内部值不可修改，name 为界面显示名。修改后刷新页面生效。</div>
     <div id="dictBox"><small class="muted">加载中…</small></div></div>`;
 }
 async function loadDict(){
@@ -2811,7 +2910,7 @@ async function aiDecomposeReq(reqId){
             codeBefore:'',codeAfter:'',actualStart:'',actualEnd:'',actualHours:0,completeNote:'',completedAt:0,
             createdAt:Date.now(),updatedAt:Date.now(),attachments:[],history:[]};
           addHistory(obj,'AI 拆解创建',`由需求「${r.title}」AI 拆解生成`);
-          try{await apiSend('POST','/api/tasks',obj); n++;}
+          try{await apiSend('POST','/api/tasks'+ALL_Q(),obj); n++;}
           catch(e){fails.push(`「${t.title}」：${e.message||'未知错误'}`);} // O11：汇总失败原因
         }
         await loadData(); render();
