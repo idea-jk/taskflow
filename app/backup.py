@@ -58,6 +58,7 @@ def _build_meta(store, conn):
     return {
         "requirements": count("requirements"),
         "tasks": count("tasks"),
+        "issues": count("issues"),
         "files": count("files"),
         "users": count("users"),
         "dict": count("dict"),
@@ -304,13 +305,18 @@ def restore_snapshot(store, backup_dir, snapshot_id, mode="replace"):
                     if fn.endswith(".db"):
                         snap_db = os.path.join(root, fn)
                         break
-        counts = {"requirements": 0, "tasks": 0, "files": 0}
+        counts = {"requirements": 0, "tasks": 0, "files": 0, "issues": 0}
         if os.path.isfile(snap_db):
             conn = sqlite3.connect(snap_db)
             conn.row_factory = sqlite3.Row
             reqs = [dict(r) for r in conn.execute("SELECT * FROM requirements").fetchall()]
             tasks = [dict(r) for r in conn.execute("SELECT * FROM tasks").fetchall()]
             file_rows = [dict(r) for r in conn.execute("SELECT * FROM files").fetchall()]
+            # 问题表（老备份可能没有该表，容错为空）
+            try:
+                issue_rows = [dict(r) for r in conn.execute("SELECT * FROM issues").fetchall()]
+            except Exception:
+                issue_rows = []
             # 字典 / 权限 / 设置 / 用户 一并恢复
             try:
                 dict_rows = [dict(r) for r in conn.execute("SELECT * FROM dict").fetchall()]
@@ -349,6 +355,11 @@ def restore_snapshot(store, backup_dir, snapshot_id, mode="replace"):
                 t["history"] = json.loads(t.get("history") or "[]")
                 store.save_task(t)
                 counts["tasks"] += 1
+            for it in issue_rows:
+                it["attachments"] = json.loads(it.get("attachments") or "[]")
+                it["history"] = json.loads(it.get("history") or "[]")
+                store.save_issue(it)
+                counts["issues"] += 1
             # 附件
             up = os.path.join(tmpdir, "uploads")
             for fr in file_rows:

@@ -484,7 +484,7 @@ html[data-theme="dark"] .tag.purple { background: #3b2454; color: #d8b4fe; }
   .row2 { grid-template-columns: 1fr; }
   .page-head h2 { font-size: 17px; }
 
-  /* 顶部工具条：按钮自动换行，保证「卡片/表格/看板」等全部可见不被裁切 */
+  /* 顶部工具条：按钮自动换行，保证「卡片/表格」等全部可见不被裁切 */
   .page-head { align-items: flex-start; }
   .page-head .tools { flex-wrap: wrap; width: 100%; }
   .page-head .tools > * { flex: 0 0 auto; }
@@ -819,22 +819,6 @@ html[data-theme="dark"] .tl-hm-legend i[data-l="4"] { background:#60a5fa; }
 .inbox-acts { display:flex; gap:6px; flex-wrap:wrap; }
 .inbox-acts .ghost2.sm.danger { color:var(--red); }
 
-/* ---------- 任务看板 ---------- */
-.kanban-board { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; align-items:start; }
-.kanban-col { background:var(--line2); border:1px solid var(--line); border-radius:11px; padding:10px; min-height:220px; transition:.15s; }
-.kanban-col.drag-over { border-color:var(--brand); box-shadow:0 0 0 2px var(--brand-l); }
-.kanban-col-head { display:flex; align-items:center; justify-content:space-between; padding:2px 4px 10px; font-size:13px; }
-.kanban-col-head b { color:var(--muted); font-size:12px; }
-.kanban-card { background:var(--panel); border:1px solid var(--line); border-radius:9px; padding:10px 12px;
-  margin-bottom:8px; box-shadow:var(--shadow); cursor:pointer; transition:.15s; }
-.kanban-card:hover { border-color:var(--brand); transform:translateY(-1px); }
-.kanban-card.overdue { border-left:3px solid var(--red); }
-.kanban-card .kc-title { font-weight:600; font-size:13px; margin-bottom:8px; line-height:1.5; }
-.kanban-card .kc-meta { display:flex; gap:5px; flex-wrap:wrap; margin-bottom:8px; }
-.kanban-card .kc-foot { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:6px; }
-.bar-mini { height:5px; background:var(--line2); border-radius:3px; overflow:hidden; }
-.bar-mini i { display:block; height:100%; background:var(--brand); border-radius:3px; }
-.kanban-empty { text-align:center; color:var(--faint); font-size:12px; padding:26px 8px; }
 
 @media (max-width:900px){
   .tl-row .tl-act, .tl-row .tl-detail { display:none; }
@@ -848,8 +832,6 @@ html[data-theme="dark"] .tl-hm-legend i[data-l="4"] { background:#60a5fa; }
   .tl-pri .tag { margin-left:0; }
   .inbox-item { flex-direction:column; align-items:stretch; }
   .inbox-acts { justify-content:flex-end; }
-  .kanban-board { grid-template-columns:1fr; }
-  .kanban-col { min-height:0; }
 }
 
 /* ========== 飞书风格统一日期选择器（替换全部原生 input[type=date]） ========== */
@@ -952,6 +934,8 @@ html[data-theme="dark"] .dp-pop .p-day.sel:hover { background:var(--brand-d); co
 /* ---------- 标签组件（纯文字，无 # 号，最多 5 个） ---------- */
 .item-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
 .tag-editor { border: 1px solid var(--line); border-radius: 9px; padding: 8px; background: var(--gray-bg); margin-top: 4px; }
+/* 弹窗表单内：标签编辑器与下方下一个字段（如任务弹窗的「所属需求」）拉开间距 */
+.mbody .tag-editor { margin-bottom: 16px; }
 .tg-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .tg-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid transparent; }
 .tg-chip.auto { background: var(--brand-l); color: var(--brand); border-color: #bfdbfe; }
@@ -1018,4 +1002,141 @@ html[data-theme="dark"] .dp-pop .p-day.sel:hover { background:var(--brand-d); co
   .uacts button { flex: 1 1 auto; }
   .ucard { padding: 14px 14px 0; }
   .vcard { padding: 14px; }
+}
+
+/* ---------- 列表分页（需求 / 任务 / 灵感） ---------- */
+.pager { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; margin-top: 10px;
+  padding-top: 9px; border-top: 1px dashed var(--line); font-size: 12px; color: var(--muted); }
+.pager-info { white-space: nowrap; }
+.pager-size { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.pager-size select { padding: 3px 6px; border: 1px solid var(--line); border-radius: 7px;
+  background: var(--panel); color: var(--text); font-size: 12px; font-family: inherit; }
+.pager-btns { display: flex; gap: 6px; margin-left: auto; }
+.pager-btns .ghost2.sm { padding: 5px 10px; }
+.pager-btns button[disabled] { opacity: .45; cursor: not-allowed; }
+
+/* ---------- 标签输入：移动端软键盘无回车键时点「添加」 ---------- */
+.tg-add { flex: none; border: 1px solid var(--line); background: var(--panel); color: var(--brand);
+  border-radius: 8px; padding: 4px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+  font-family: inherit; white-space: nowrap; line-height: 1.5; }
+.tg-add:hover { border-color: var(--brand); }
+
+/* ---------- 灵感长文本：折叠/展开两段切换 ---------- */
+.inbox-txt [hidden] { display: none !important; }
+
+/* ---------- 问题板块（独立菜单 + 可关联任务/子任务 + 闭环） ---------- */
+.nav-cnt { margin-left: auto; font-size: 11px; font-weight: 800; line-height: 18px; padding: 0 7px; border-radius: 999px;
+  background: var(--red); color: #fff; flex: none; }
+.app-shell.collapsed .nav-side .nav-item .nav-cnt { display: none; }
+
+.issue-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.iseg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--gray-bg); }
+.iseg-btn { border: none; background: transparent; color: var(--muted); font-family: inherit; font-size: 12.5px; font-weight: 600;
+  padding: 5px 11px; border-radius: 8px; cursor: pointer; white-space: nowrap; }
+.iseg-btn em { font-style: normal; font-size: 11px; color: var(--faint); margin-left: 2px; }
+.iseg-btn.active { background: var(--panel); color: var(--brand); box-shadow: var(--shadow); font-weight: 700; }
+.iseg-btn.active em { color: var(--brand); }
+.issue-toolbar select, .issue-toolbar input[type=text] { border: 1px solid var(--line); border-radius: 9px; padding: 6px 9px;
+  font-size: 12.5px; font-family: inherit; background: var(--panel); color: var(--text); }
+.issue-toolbar select { max-width: 230px; min-width: 0; }
+.ifl-search { display: inline-flex; align-items: center; gap: 6px; flex: 1 1 220px; min-width: 180px; }
+.ifl-search input { flex: 1; min-width: 0; }
+.issue-toolbar .ghost2.sm { padding: 6px 10px; }
+
+.issue-list { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; box-shadow: var(--shadow); }
+.issue-row { display: grid; grid-template-columns: 58px minmax(0, 1fr) 190px 68px 168px; gap: 10px; align-items: center;
+  padding: 10px 12px; border-bottom: 1px solid var(--line2); }
+.issue-row:last-child { border-bottom: none; }
+.issue-row:hover { background: var(--gray-bg); }
+html[data-theme="dark"] .issue-row:hover { background: var(--line2); }
+.ir-title { font-size: 13px; font-weight: 700; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ir-meta { font-size: 11.5px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ir-task { min-width: 0; }
+.itask { display: block; font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.itask small { display: block; font-size: 11px; color: var(--faint); font-weight: 400; }
+.itask.none { color: var(--faint); font-size: 12px; }
+.ir-ops { display: flex; justify-content: flex-end; gap: 5px; flex-wrap: wrap; }
+.ir-ops .ghost2.sm, .ir-ops .primary.sm { padding: 4px 9px; font-size: 11.5px; border-radius: 8px; white-space: nowrap; }
+
+/* 问题弹窗里的历史 */
+.ihist-t { font-size: 12px; font-weight: 700; color: var(--muted); margin: 4px 0 4px; }
+.ihist { font-size: 11.5px; color: var(--muted); background: var(--gray-bg); border-radius: 9px; padding: 6px 9px; max-height: 120px; overflow: auto; }
+.ih-row { padding: 2px 0; line-height: 1.6; }
+.ih-row span { color: var(--faint); margin-right: 4px; }
+
+/* 任务列表 / 任务弹窗 / 首页共用的「问题计数」徽标 */
+.tibadge-row { margin-top: 5px; }
+.tibadge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+.tibadge i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; background: currentColor; }
+.tibadge.open { background: var(--amber-bg); color: var(--amber); border: 1px solid var(--amber); }
+.tibadge.done { background: var(--gray-bg); color: var(--muted); }
+.tibadge.zero { background: transparent; color: var(--faint); border: 1px dashed var(--line); font-weight: 600; }
+.tibadge[onclick] { cursor: pointer; }
+.tibadge[onclick]:hover { filter: brightness(1.05); text-decoration: underline; }
+
+/* 任务弹窗「关联问题」折叠小节 */
+.tifold { border: 1px solid var(--line); border-radius: 11px; background: var(--panel); margin: 4px 0 6px; overflow: hidden; }
+.tifold-h { width: 100%; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; padding: 9px 11px; border: none; background: transparent;
+  font-family: inherit; font-size: 13px; font-weight: 700; color: var(--text); cursor: pointer; text-align: left; }
+.tifold-h .caret { color: var(--muted); font-size: 11px; width: 12px; text-align: center; }
+.tifold-tip { font-size: 11.5px; font-weight: 400; color: var(--faint); }
+.tifold-b { padding: 4px 11px 10px; border-top: 1px dashed var(--line); }
+.mbody label.tipick { display: flex; align-items: center; gap: 7px; padding: 6px 2px; margin: 0; font-size: 13px; color: var(--text);
+  border-bottom: 1px solid var(--line2); cursor: pointer; }
+.mbody label.tipick:last-of-type { border-bottom: none; }
+.mbody label.tipick input[type=checkbox] { width: 15px; height: 15px; margin: 0; flex: none; accent-color: var(--brand); }
+.mbody label.tipick .tt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.mbody label.tipick .tag { flex: none; }
+.mbody label.tipick.new { cursor: default; background: var(--brand-l); border-radius: 8px; padding: 6px 8px; margin: 4px 0; border-bottom: none; }
+.tipick .tinew-state { font-size: 11px; color: var(--brand); font-weight: 700; flex: none; padding-left: 6px; }
+.tipick .tix { border: none; background: transparent; color: var(--muted); font-size: 16px; cursor: pointer; line-height: 1; padding: 0 4px; flex: none; }
+.mbody .tinew-row { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.mbody .tinew-row input[type=text] { flex: 1 1 150px; width: auto; min-width: 0; margin: 0; padding: 7px 9px; }
+.mbody .tinew-row select { flex: 0 0 78px; width: auto; margin: 0; padding: 7px 6px; }
+.tiadd { border: 1px dashed var(--brand); background: var(--brand-l); color: var(--brand); border-radius: 8px; padding: 7px 10px;
+  font-size: 12.5px; font-weight: 700; cursor: pointer; white-space: nowrap; font-family: inherit; flex: none; }
+.tiadd:hover { filter: brightness(1.03); }
+.tihint { font-size: 11.5px; color: var(--faint); margin-top: 8px; line-height: 1.5; }
+
+/* 首页「未闭环问题」小卡（方案 A） */
+.hcard { border: 1px solid var(--line); border-left: 3px solid var(--amber); border-radius: 12px; background: var(--panel);
+  padding: 9px 11px; margin-bottom: 10px; cursor: pointer; }
+.hcard:hover { box-shadow: var(--shadow); }
+.hcard.ok { border-left-color: var(--green); }
+.hch { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 800; color: var(--text); }
+.hic { width: 18px; height: 18px; border-radius: 6px; background: var(--amber); color: #fff; font-size: 11px; font-weight: 800;
+  display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.hcard.ok .hic { background: var(--green); }
+.hcnt { font-size: 11px; font-weight: 800; line-height: 18px; padding: 0 7px; border-radius: 999px; background: var(--amber); color: #fff; }
+.hcard.ok .hcnt { background: var(--green); }
+.hlnk { margin-left: auto; font-size: 11.5px; font-weight: 700; color: var(--brand); white-space: nowrap; }
+.hsevs { display: flex; gap: 4px; flex-wrap: wrap; margin: 7px 0 3px; }
+.hsrow { display: flex; align-items: center; gap: 6px; padding: 3px 0; font-size: 12px; min-width: 0; }
+.hsrow:hover .ht { color: var(--brand); }
+.hsrow .ht { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.hsrow .tag { flex: none; font-size: 11px; padding: 1px 6px; }
+.hfoot { font-size: 11px; color: var(--faint); margin-top: 5px; padding-top: 6px; border-top: 1px solid var(--line2); }
+.hcard.ok .hfoot { border-top: none; padding-top: 0; color: var(--muted); }
+
+.hint-warn { background: var(--amber-bg); color: var(--amber); }
+.hint-warn b { font-weight: 800; }
+
+/* 权限矩阵：问题卡片图标底色 */
+.perm-card-ico.ico-issue { background: var(--amber-bg); color: var(--amber); }
+
+@media (max-width: 900px) {
+  .iseg { max-width: 100%; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .iseg::-webkit-scrollbar { display: none; }
+  .iseg-btn { flex: 0 0 auto; }
+  .issue-toolbar select { flex: 1 1 42%; max-width: none; }
+  .issue-row { grid-template-columns: 58px minmax(0, 1fr) 68px; grid-template-areas: "sev main st" "task task task" "ops ops ops";
+    row-gap: 6px; }
+  .issue-row .ir-sev { grid-area: sev; }
+  .issue-row .ir-main { grid-area: main; }
+  .issue-row .ir-task { grid-area: task; }
+  .issue-row .ir-st { grid-area: st; justify-self: end; }
+  .issue-row .ir-ops { grid-area: ops; justify-content: flex-start; }
+  .issue-toolbar select { flex: 1 1 120px; }
+  .ifl-search { flex: 1 1 100%; }
+  .tifold-tip { display: none; }
 }

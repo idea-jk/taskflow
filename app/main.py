@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 import auth as A
 import backup as BK
@@ -115,7 +115,7 @@ def _find_static(fname):
                 return p
     return None
 BACKUP_DIR = "data/backups"
-ONLINE = {"home": "首页", "req": "需求管理", "task": "任务管理", "inbox": "灵感", "setting": "设置", "ai": "AI 助手"}
+ONLINE = {"home": "首页", "req": "需求", "task": "任务", "issue": "问题", "inbox": "灵感", "setting": "设置", "ai": "AI 助手"}
 
 
 # ============================================================
@@ -290,6 +290,38 @@ class Task(BaseModel):
     tags: Optional[List[str]] = None
 
 
+class Issue(BaseModel):
+    """问题：独立板块，可挂在某个任务或子任务下；闭环信息只由闭环/重开接口写入。"""
+    id: str = ""
+    ownerId: str = ""
+    title: str
+    content: str = ""
+    severity: str = "一般"
+    status: str = "open"
+    taskId: str = ""
+    assignee: str = ""
+    resolvedBy: str = ""
+    resolvedAt: int = 0
+    closeNote: str = ""
+    reopenCount: int = 0
+    createdAt: int = 0
+    updatedAt: int = 0
+    attachments: List[Attachment] = []
+    history: List[History] = []
+
+
+class IssueCloseReq(BaseModel):
+    note: str = ""
+
+
+class IssueTaskApply(BaseModel):
+    """任务弹窗「关联问题」小节一次提交：勾选/取消已有问题 + 新建问题（随任务保存一并生效）。"""
+    taskId: str
+    linkIds: List[str] = []
+    unlinkIds: List[str] = []
+    newIssues: List[Dict[str, Any]] = []
+
+
 class RegisterReq(BaseModel):
     username: str
     password: str
@@ -414,6 +446,8 @@ def _owner_of(owner_type, owner_id):
         obj = store.get_requirement(owner_id)
     elif owner_type == "task":
         obj = store.get_task(owner_id)
+    elif owner_type == "issue":
+        obj = store.get_issue(owner_id)
     elif owner_type == "avatar":
         # 头像归属于该用户本身
         return owner_id or ""
@@ -428,13 +462,18 @@ def _guard_owner_access(user, owner_type, owner_id, need_edit=False):
     - req/task：对象不存在→404；普通成员仅可访问自己创建的对象；管理员放行。
     - avatar：读取放行（头像需展示给他人），修改仅本人或管理员。
     """
-    if owner_type not in ("req", "task", "avatar"):
+    if owner_type not in ("req", "task", "issue", "avatar"):
         raise HTTPException(status_code=400, detail="ownerType 非法")
     if owner_type == "avatar":
         if need_edit:
             _require_owner(user, owner_id, "头像")
         return
-    obj = store.get_requirement(owner_id) if owner_type == "req" else store.get_task(owner_id)
+    if owner_type == "req":
+        obj = store.get_requirement(owner_id)
+    elif owner_type == "task":
+        obj = store.get_task(owner_id)
+    else:
+        obj = store.get_issue(owner_id)
     if not obj:
         raise HTTPException(status_code=404, detail="对象不存在")
     _require_owner(user, obj.get("ownerId", ""), "数据")
@@ -1126,7 +1165,14 @@ async def cancel_requirement(rid: str, req: Requirement, request: Request,
 async def list_tasks(request: Request, user=Depends(get_current_user)):
     need_perm(user, "task", "view")
     owner, all_data = _scope(request, user)
-    return store.list_tasks(owner if not all_data else None, all_data)
+    tasks = store.list_tasks(owner if not all_data else None, all_data)
+    # 任务列表徽标：只统计「直接关联到该任务节点」的问题数（不含子任务汇总），一次聚合避免 N+1
+    counts = store.issue_counts_by_task()
+    for t in tasks:
+        c = counts.get(t.get("id") or "") or {}
+        t["issueCount"] = c.get("total", 0)
+        t["issueOpenCount"] = c.get("open", 0)
+    return tasks
 
 
 def _check_task_parent(data, user, tid=None, old_parent_id=None):
@@ -1283,8 +1329,12 @@ async def delete_task(tid: str, request: Request, cascade: int = 1,
                                 detail="该任务下存在 %d 个子任务，请确认使用级联删除或先处理子任务" % len(children))
     # 逻辑删除：可级联子任务（服务端递归），附件关联保留
     deleted_ids = store.delete_task(tid, cascade=bool(cascade))
-    audit(request, user, "delete_task", "删除任务 %s（含 %d 项）" % (tid, len(deleted_ids)))
-    return {"ok": True, "deleted": deleted_ids}
+    # 删除策略：关联的问题不删、不级联删除，只退回「未关联」并记一条历史
+    unlinked = store.unlink_task_issues(
+        deleted_ids, "原关联任务「%s」已删除，已退回未关联" % (old.get("title", "")))
+    audit(request, user, "delete_task",
+          "删除任务 %s（含 %d 项，解绑问题 %d 条）" % (tid, len(deleted_ids), unlinked))
+    return {"ok": True, "deleted": deleted_ids, "unlinkedIssues": unlinked}
 
 
 @app.get("/api/tasks/{tid}/descendants")
@@ -1292,6 +1342,218 @@ async def task_descendants(tid: str, user=Depends(get_current_user)):
     """返回任务的所有后代 id（前端删除确认弹窗展示用）。"""
     need_perm(user, "task", "view")
     return store.list_descendants(tid)
+
+
+# ================= 问题（独立板块 + 可关联任务/子任务 + 闭环） =================
+ISSUE_SEVERITIES = ("致命", "严重", "一般", "轻微")
+
+
+def _issue_task_or_400(task_id, user):
+    """校验问题要关联的任务/子任务存在且当前用户可挂靠；空值表示不关联，返回 None。"""
+    tid = (task_id or "").strip()
+    if not tid:
+        return None
+    t = store.get_task(tid)
+    if not t:
+        raise HTTPException(status_code=400, detail="关联的任务不存在")
+    _require_owner(user, t.get("ownerId", ""), "任务")
+    return t
+
+
+@app.get("/api/issues")
+async def list_issues(request: Request, user=Depends(get_current_user)):
+    need_perm(user, "issue", "view")
+    owner, all_data = _scope(request, user)
+    return store.list_issues(owner if not all_data else None, all_data)
+
+
+@app.post("/api/issues")
+async def create_issue(it: Issue, request: Request, user=Depends(get_current_user)):
+    need_perm(user, "issue", "create")
+    data = it.model_dump()
+    if not data["id"]:
+        data["id"] = A.new_id()
+    data["title"] = (data.get("title") or "").strip()
+    if not data["title"]:
+        raise HTTPException(status_code=400, detail="请填写问题标题")
+    if data.get("severity") not in ISSUE_SEVERITIES:
+        data["severity"] = "一般"
+    _issue_task_or_400(data.get("taskId"), user)
+    data["ownerId"] = user["id"]
+    # 新建一律「待处理」：闭环 / 重开只能走专用接口，保证必填说明与闭环人留痕
+    data["status"] = "open"
+    data["resolvedBy"] = ""
+    data["resolvedAt"] = 0
+    data["closeNote"] = ""
+    data["reopenCount"] = 0
+    data["attachments"] = []
+    now = now_ms()
+    if not data["createdAt"]:
+        data["createdAt"] = now
+    data["updatedAt"] = now
+    if not data.get("history"):
+        data["history"] = [{"time": now, "action": "新建问题",
+                            "detail": "新建问题「%s」，级别 %s" % (data["title"], data["severity"])}]
+    store.save_issue(data)
+    audit(request, user, "create_issue", "新建问题「%s」" % data["title"])
+    return data
+
+
+@app.put("/api/issues/{iid}")
+async def update_issue(iid: str, it: Issue, request: Request, user=Depends(get_current_user)):
+    need_perm(user, "issue", "edit")
+    old = store.get_issue(iid)
+    if not old:
+        raise HTTPException(status_code=404, detail="问题不存在")
+    _require_owner(user, old.get("ownerId", ""), "问题")
+    data = it.model_dump()
+    data["id"] = iid
+    data["title"] = (data.get("title") or "").strip()
+    if not data["title"]:
+        raise HTTPException(status_code=400, detail="请填写问题标题")
+    if data.get("severity") not in ISSUE_SEVERITIES:
+        data["severity"] = old.get("severity") or "一般"
+    _issue_task_or_400(data.get("taskId"), user)
+    # 服务端权威字段：编辑接口不允许改闭环状态 / 闭环信息 / 附件（闭环走 /close /reopen）
+    data["ownerId"] = old.get("ownerId", "") or user["id"]
+    data["status"] = old.get("status", "open")
+    data["resolvedBy"] = old.get("resolvedBy", "")
+    data["resolvedAt"] = old.get("resolvedAt", 0)
+    data["closeNote"] = old.get("closeNote", "")
+    data["reopenCount"] = old.get("reopenCount", 0)
+    data["attachments"] = old.get("attachments", [])
+    data["createdAt"] = old.get("createdAt", now_ms())
+    data["updatedAt"] = now_ms()
+    data["history"] = merge_history(old.get("history"), data.get("history"))
+    store.save_issue(data)
+    return data
+
+
+@app.delete("/api/issues/{iid}")
+async def delete_issue(iid: str, request: Request, user=Depends(get_current_user)):
+    need_perm(user, "issue", "delete")
+    old = store.get_issue(iid)
+    if not old:
+        raise HTTPException(status_code=404, detail="问题不存在")
+    _require_owner(user, old.get("ownerId", ""), "问题")
+    store.delete_issue(iid)
+    audit(request, user, "delete_issue", "删除问题「%s」" % old.get("title", ""))
+    return {"ok": True}
+
+
+@app.post("/api/issues/{iid}/close")
+async def close_issue(iid: str, payload: IssueCloseReq, request: Request,
+                      user=Depends(get_current_user)):
+    """闭环：解决说明必填，记录闭环人与时间；已闭环不可重复闭环。"""
+    need_perm(user, "issue", "close")
+    old = store.get_issue(iid)
+    if not old:
+        raise HTTPException(status_code=404, detail="问题不存在")
+    _require_owner(user, old.get("ownerId", ""), "问题")
+    if old.get("status") == "closed":
+        raise HTTPException(status_code=400, detail="该问题已闭环")
+    note = (payload.note or "").strip()
+    if len(note) < 2:
+        raise HTTPException(status_code=400, detail="请填写解决说明（至少 2 个字）")
+    data = dict(old)
+    now = now_ms()
+    data.update(status="closed", closeNote=note,
+                resolvedBy=user.get("nickname") or user.get("username") or "",
+                resolvedAt=now, updatedAt=now)
+    hist = list(old.get("history") or [])
+    hist.append({"time": now, "action": "闭环", "detail": "解决说明：%s" % note})
+    data["history"] = hist
+    store.save_issue(data)
+    audit(request, user, "close_issue", "闭环问题「%s」" % old.get("title", ""))
+    return data
+
+
+@app.post("/api/issues/{iid}/reopen")
+async def reopen_issue(iid: str, request: Request, user=Depends(get_current_user)):
+    """重新打开：已闭环 → 待处理，清空闭环信息（历史保留），重开次数 +1。"""
+    need_perm(user, "issue", "close")
+    old = store.get_issue(iid)
+    if not old:
+        raise HTTPException(status_code=404, detail="问题不存在")
+    _require_owner(user, old.get("ownerId", ""), "问题")
+    if old.get("status") != "closed":
+        raise HTTPException(status_code=400, detail="只有已闭环的问题可以重新打开")
+    data = dict(old)
+    now = now_ms()
+    data.update(status="open", closeNote="", resolvedBy="", resolvedAt=0,
+                reopenCount=int(old.get("reopenCount") or 0) + 1, updatedAt=now)
+    hist = list(old.get("history") or [])
+    hist.append({"time": now, "action": "重新打开", "detail": "问题重新打开，状态回到待处理"})
+    data["history"] = hist
+    store.save_issue(data)
+    audit(request, user, "reopen_issue", "重新打开问题「%s」" % old.get("title", ""))
+    return data
+
+
+@app.post("/api/issues/apply-task")
+async def apply_task_issues(payload: IssueTaskApply, request: Request,
+                            user=Depends(get_current_user)):
+    """任务弹窗「关联问题」小节：一次提交勾选关联 / 取消解绑 / 就地新建，随任务保存一并生效。"""
+    task = store.get_task(payload.taskId or "")
+    if not task:
+        raise HTTPException(status_code=400, detail="任务不存在")
+    _require_owner(user, task.get("ownerId", ""), "任务")
+    link_ids = [x for x in (payload.linkIds or []) if x]
+    unlink_ids = [x for x in (payload.unlinkIds or []) if x]
+    new_issues = [x for x in (payload.newIssues or []) if isinstance(x, dict)]
+    if not (link_ids or unlink_ids or new_issues):
+        return {"ok": True, "created": [], "linked": 0, "unlinked": 0}
+    if link_ids or unlink_ids:
+        need_perm(user, "issue", "edit")
+    if new_issues:
+        need_perm(user, "issue", "create")
+    now = now_ms()
+    linked = unlinked = 0
+    created = []
+    tname = task.get("title", "")
+    for iid in link_ids:
+        it = store.get_issue(iid)
+        if not it:
+            raise HTTPException(status_code=400, detail="关联的问题不存在")
+        _require_owner(user, it.get("ownerId", ""), "问题")
+        if it.get("taskId") == task["id"]:
+            continue
+        it["taskId"] = task["id"]
+        it["updatedAt"] = now
+        it.setdefault("history", []).append(
+            {"time": now, "action": "关联任务", "detail": "关联到任务「%s」" % tname})
+        store.save_issue(it)
+        linked += 1
+    for iid in unlink_ids:
+        it = store.get_issue(iid)
+        if not it or it.get("taskId") != task["id"]:
+            continue
+        it["taskId"] = ""
+        it["updatedAt"] = now
+        it.setdefault("history", []).append(
+            {"time": now, "action": "取消关联", "detail": "取消与任务「%s」的关联" % tname})
+        store.save_issue(it)
+        unlinked += 1
+    for n in new_issues:
+        title = str(n.get("title") or "").strip()
+        if not title:
+            continue
+        sev = n.get("severity") if n.get("severity") in ISSUE_SEVERITIES else "一般"
+        obj = {
+            "id": A.new_id(), "ownerId": user["id"], "title": title,
+            "content": "", "severity": sev, "status": "open",
+            "taskId": task["id"], "assignee": "", "resolvedBy": "", "resolvedAt": 0,
+            "closeNote": "", "reopenCount": 0, "createdAt": now, "updatedAt": now,
+            "attachments": [],
+            "history": [{"time": now, "action": "新建问题",
+                         "detail": "在任务「%s」中新建问题，级别 %s" % (tname, sev)}],
+        }
+        store.save_issue(obj)
+        created.append(obj)
+    if created:
+        audit(request, user, "create_issue",
+              "在任务「%s」中新建 %d 条问题" % (tname, len(created)))
+    return {"ok": True, "created": created, "linked": linked, "unlinked": unlinked}
 
 
 # ================= 增量操作记录（只追加，不覆盖对象，避免附件被旧 state 覆盖）=================
@@ -1330,7 +1592,7 @@ async def append_task_history(tid: str, req: HistoryReq, request: Request,
 # ================= 附件关联表（ownerType + ownerId 多态关联）=================
 @app.get("/api/attachments")
 async def get_attachments(ownerType: str, ownerId: str, user=Depends(get_current_user)):
-    if ownerType not in ("req", "task", "avatar"):
+    if ownerType not in ("req", "task", "issue", "avatar"):
         raise HTTPException(status_code=400, detail="ownerType 非法")
     _guard_owner_access(user, ownerType, ownerId, need_edit=False)
     return store.list_attachments(ownerType, ownerId)
@@ -1342,7 +1604,7 @@ async def sync_attachments(payload: dict, request: Request, user=Depends(get_cur
     owner_type = payload.get("ownerType", "")
     owner_id = payload.get("ownerId", "")
     atts = payload.get("attachments") or []
-    if owner_type not in ("req", "task", "avatar"):
+    if owner_type not in ("req", "task", "issue", "avatar"):
         raise HTTPException(status_code=400, detail="ownerType 非法")
     if not owner_id:
         raise HTTPException(status_code=400, detail="ownerId 不能为空")

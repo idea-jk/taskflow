@@ -161,6 +161,29 @@ CREATE TABLE IF NOT EXISTS kb_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- 问题：独立板块，可挂在某个任务或子任务下（taskId 指向 tasks.id，空串=未关联）
+-- status: open 待处理 / doing 处理中 / closed 已闭环；闭环必填说明，记录闭环人与时间，可重新打开
+CREATE TABLE IF NOT EXISTS issues (
+    id TEXT PRIMARY KEY,
+    ownerId TEXT DEFAULT '',
+    title TEXT NOT NULL,
+    content TEXT DEFAULT '',
+    severity TEXT DEFAULT '一般',
+    status TEXT DEFAULT 'open',
+    taskId TEXT DEFAULT '',
+    assignee TEXT DEFAULT '',
+    resolvedBy TEXT DEFAULT '',
+    resolvedAt INTEGER DEFAULT 0,
+    closeNote TEXT DEFAULT '',
+    reopenCount INTEGER DEFAULT 0,
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL,
+    attachments TEXT DEFAULT '[]',
+    history TEXT DEFAULT '[]',
+    deleted INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_issues_task ON issues(taskId);
+CREATE INDEX IF NOT EXISTS idx_issues_status ON issues(status);
 """
 
 # 字典默认数据：code 与当前业务存储值保持一致（零迁移风险），name 用于界面显示
@@ -184,6 +207,7 @@ DEFAULT_DICT = [
 # home: 看板/统计/数据范围(viewAll)/导出
 # req:  查看/新建/编辑/删除/取消/转任务/导出
 # task: 查看/新建/编辑/删除/开始/完成/导出
+# issue: 查看/新建/编辑/闭环/删除（闭环单独一项，可只给负责人）
 # setting: 查看/账户/权限/备份/迁移/审计/外观/安全
 DEFAULT_PERMISSIONS = {
     "admin": {
@@ -192,6 +216,7 @@ DEFAULT_PERMISSIONS = {
                 "cancel": True, "toTask": True, "export": True},
         "task": {"view": True, "create": True, "edit": True, "delete": True,
                  "start": True, "complete": True, "export": True},
+        "issue": {"view": True, "create": True, "edit": True, "close": True, "delete": True},
         "inbox": {"view": True, "create": True, "edit": True, "delete": True},
         "setting": {"view": True, "account": True, "perm": True, "backup": True,
                     "migration": True, "audit": True, "appearance": True, "security": True},
@@ -203,6 +228,8 @@ DEFAULT_PERMISSIONS = {
                 "cancel": True, "toTask": True, "export": True},
         "task": {"view": True, "create": True, "edit": True, "delete": True,
                  "start": True, "complete": True, "export": True},
+        # 成员默认可闭环，删除仅管理员（更贴合“谁处理谁闭环”的使用习惯）
+        "issue": {"view": True, "create": True, "edit": True, "close": True, "delete": False},
         "inbox": {"view": True, "create": True, "edit": True, "delete": True},
         "setting": {"view": True, "account": True, "perm": False, "backup": False,
                     "migration": False, "audit": False, "appearance": True, "security": False},
@@ -213,7 +240,7 @@ DEFAULT_PERMISSIONS = {
 # 细粒度 action 缺失时回退到的粗粒度 action（老库兼容 / 防御）
 FINE_TO_COARSE = {
     "create": "edit", "delete": "edit", "cancel": "edit", "toTask": "edit",
-    "start": "edit", "complete": "edit",
+    "start": "edit", "complete": "edit", "close": "edit",
     "account": "view", "perm": "view", "backup": "view", "migration": "view",
     "audit": "view", "appearance": "view", "security": "view",
     "config": "view", "usage": "view", "kb": "view",
@@ -460,7 +487,7 @@ class Store:
                         legacy = None
                 matrix = legacy if isinstance(legacy, dict) and legacy else DEFAULT_PERMISSIONS
                 self._write_permissions_locked(matrix)
-                return
+                # 不直接 return：legacy 里可能缺少后来新增的模块（如 issue），继续走下方补齐逻辑
             # 老库升级：按角色+默认矩阵补齐缺失的细粒度 action，保留用户已有配置
             existing = {}
             for r in self.conn.execute("SELECT role,module,action,allowed FROM permissions").fetchall():
@@ -586,7 +613,9 @@ class Store:
 
     def append_history(self, owner_type, owner_id, action, detail, ts=None):
         """只追加操作记录，绝不触碰附件/其他字段。"""
-        table = "requirements" if owner_type == "req" else "tasks"
+        table = {"req": "requirements", "task": "tasks", "issue": "issues"}.get(owner_type)
+        if not table:
+            return None
         now = ts or int(time.time() * 1000)
         with self._lock:
             row = self.conn.execute("SELECT history FROM %s WHERE id=?" % table, (owner_id,)).fetchone()
@@ -808,6 +837,104 @@ class Store:
             d["tags"] = []
         return d
 
+    # ---------- 问题（独立板块，可挂在任务 / 子任务下） ----------
+    def list_issues(self, owner_id=None, all_data=False):
+        with self._lock:
+            if all_data or owner_id is None:
+                rows = self.conn.execute(
+                    "SELECT * FROM issues WHERE deleted=0 ORDER BY updatedAt DESC, createdAt DESC, id DESC").fetchall()
+            else:
+                rows = self.conn.execute(
+                    "SELECT * FROM issues WHERE deleted=0 AND (ownerId=? OR ownerId='') "
+                    "ORDER BY updatedAt DESC, createdAt DESC, id DESC", (owner_id,)).fetchall()
+        return [self._row_to_issue(r) for r in rows]
+
+    def get_issue(self, iid):
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM issues WHERE id=? AND deleted=0", (iid,)).fetchone()
+        return self._row_to_issue(row) if row else None
+
+    def save_issue(self, data):
+        att = _norm_atts(data.get("attachments") or [])
+        hist = data.get("history") or []
+        deleted = 1 if data.get("deleted") else 0
+        with self._lock:
+            self.conn.execute(
+                "INSERT INTO issues "
+                "(id,ownerId,title,content,severity,status,taskId,assignee,resolvedBy,resolvedAt,"
+                "closeNote,reopenCount,createdAt,updatedAt,attachments,history,deleted) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET "
+                "ownerId=excluded.ownerId, title=excluded.title, content=excluded.content, "
+                "severity=excluded.severity, status=excluded.status, taskId=excluded.taskId, "
+                "assignee=excluded.assignee, resolvedBy=excluded.resolvedBy, "
+                "resolvedAt=excluded.resolvedAt, closeNote=excluded.closeNote, "
+                "reopenCount=excluded.reopenCount, updatedAt=excluded.updatedAt, "
+                "attachments=excluded.attachments, history=excluded.history, deleted=excluded.deleted",
+                (data["id"], data.get("ownerId", ""), data.get("title", ""),
+                 data.get("content", ""), data.get("severity", "一般"),
+                 data.get("status", "open"), data.get("taskId", ""),
+                 data.get("assignee", ""), data.get("resolvedBy", ""),
+                 data.get("resolvedAt", 0), data.get("closeNote", ""),
+                 data.get("reopenCount", 0), data.get("createdAt", 0),
+                 data.get("updatedAt", 0), json.dumps(att, ensure_ascii=False),
+                 json.dumps(hist, ensure_ascii=False), deleted))
+            self.conn.commit()
+        # 附件权威存到关联表（旧 JSON 字段保留作为兼容快照）
+        self.sync_attachments("issue", data["id"], att)
+
+    def delete_issue(self, iid):
+        """逻辑删除：置 deleted=1，附件关联保留，物理文件交给 GC。"""
+        with self._lock:
+            self.conn.execute("UPDATE issues SET deleted=1, updatedAt=? WHERE id=?",
+                              (int(time.time() * 1000), iid))
+            self.conn.commit()
+
+    def unlink_task_issues(self, task_ids, detail="原关联任务已删除，问题回到未关联"):
+        """任务（含级联删除的子任务）被删除时：把关联问题退回「未关联」并记一条历史，问题本身不删。
+
+        返回受影响的问题数量。
+        """
+        ids = [x for x in (task_ids or []) if x]
+        if not ids:
+            return 0
+        n = 0
+        now = int(time.time() * 1000)
+        with self._lock:
+            marks = ",".join("?" for _ in ids)
+            rows = self.conn.execute(
+                "SELECT id, history FROM issues WHERE taskId IN (%s) AND deleted=0" % marks,
+                ids).fetchall()
+            for r in rows:
+                hist = json.loads(r["history"] or "[]")
+                hist.append({"time": now, "action": "取消关联", "detail": detail})
+                self.conn.execute(
+                    "UPDATE issues SET taskId='', updatedAt=?, history=? WHERE id=?",
+                    (now, json.dumps(hist, ensure_ascii=False), r["id"]))
+                n += 1
+            self.conn.commit()
+        return n
+
+    def issue_counts_by_task(self):
+        """按任务聚合问题数量：{taskId: {"total": n, "open": m}}（只计未删除的问题）。
+
+        任务列表徽标用它一次 GROUP BY 取全量计数，避免前端逐条任务请求（N+1）。
+        """
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT taskId, COUNT(*) AS total, "
+                "SUM(CASE WHEN status<>'closed' THEN 1 ELSE 0 END) AS open "
+                "FROM issues WHERE deleted=0 AND taskId<>'' GROUP BY taskId").fetchall()
+        return {r["taskId"]: {"total": r["total"], "open": r["open"] or 0} for r in rows}
+
+    def _row_to_issue(self, row):
+        d = dict(row)
+        linked = self.list_attachments("issue", d["id"])
+        d["attachments"] = linked if linked else _norm_atts(json.loads(d.get("attachments") or "[]"))
+        d["history"] = json.loads(d.get("history") or "[]")
+        return d
+
     # ---------- 文件（内容寻址去重 + GC） ----------
     def find_file_by_hash(self, file_hash):
         if not file_hash:
@@ -924,6 +1051,7 @@ class Store:
                             pass
             self.conn.execute("DELETE FROM requirements")
             self.conn.execute("DELETE FROM tasks")
+            self.conn.execute("DELETE FROM issues")
             self.conn.execute("DELETE FROM files")
             self.conn.execute("DELETE FROM attachments")
             self.conn.commit()
